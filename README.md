@@ -204,6 +204,10 @@ automation:
 
 The grill reports Fahrenheit. Home Assistant converts to your unit system. Override per-entity in entity settings if needed.
 
+## API map
+
+See **[docs/GMG_CLOUD_API_MAP.md](docs/GMG_CLOUD_API_MAP.md)** for the full cloud surface inventory (auth, endpoints, commands, state fields, enums, gaps).
+
 ## How it works
 
 Authenticates with AWS Cognito (same as GMG Prime) and polls:

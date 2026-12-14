@@ -1,8 +1,10 @@
 set_grill_temperature:
-  target:
-    device:
-      integration: gmg_cloud
   fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: gmg_cloud
     temperature:
       required: true
       selector:
@@ -13,10 +15,12 @@ set_grill_temperature:
           mode: box
 
 set_probe_target:
-  target:
-    device:
-      integration: gmg_cloud
   fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: gmg_cloud
     probe:
       required: true
       selector:
@@ -34,10 +38,12 @@ set_probe_target:
           mode: box
 
 set_power_mode:
-  target:
-    device:
-      integration: gmg_cloud
   fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: gmg_cloud
     mode:
       required: true
       selector:
@@ -49,6 +55,9 @@ set_power_mode:
             - "off"
 
 refresh:
-  target:
-    device:
-      integration: gmg_cloud
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: gmg_cloud
