@@ -35,6 +35,10 @@ This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.co
 - A GMG Prime app account (email + password)
 - Home Assistant **2024.12** or newer (recommended: 2026.12.x)
 
+## Repository maintainers
+
+For full HACS default-repo compliance (beyond custom-repository use), enable **Issues** on GitHub and add topics such as `home-assistant`, `hacs`, `custom-component`, and `integration`.
+
 ## Installation via custom repository (HACS / Marketplace)
 
 1. Open **HACS** (or the built-in Marketplace custom repository UI)

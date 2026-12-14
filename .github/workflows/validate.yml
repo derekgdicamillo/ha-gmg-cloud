@@ -21,6 +21,9 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
+          # Repo topics + Issues require GitHub admin settings on the fork.
+          # Brand assets are provided under custom_components/gmg_cloud/brand/.
+          ignore: topics,issues
 
   tests:
     name: Pytest
