@@ -1,0 +1,70 @@
+set_grill_temperature:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: gmg_cloud
+    temperature:
+      required: true
+      selector:
+        number:
+          min: 150
+          max: 550
+          unit_of_measurement: "°F"
+          mode: box
+
+set_probe_target:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: gmg_cloud
+    probe:
+      required: true
+      selector:
+        select:
+          options:
+            - "1"
+            - "2"
+    temperature:
+      required: true
+      selector:
+        number:
+          min: 100
+          max: 250
+          unit_of_measurement: "°F"
+          mode: box
+
+set_power_mode:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: gmg_cloud
+    mode:
+      required: true
+      selector:
+        select:
+          options:
+            - "grill"
+            - "smoke"
+            - "pizza"
+            - "off"
+
+refresh:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: gmg_cloud
+
+export_capture:
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        text:

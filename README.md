@@ -2,51 +2,101 @@
   <img src="gmg.png" alt="Green Mountain Grills" width="200">
 </p>
 
-# Green Mountain Grill Cloud Integration for Home Assistant
+# Green Mountain Grill Cloud (HA Fork)
 
-A custom [Home Assistant](https://www.home-assistant.io/) integration that monitors and controls [Green Mountain Grills](https://greenmountaingrills.com/) (GMG) via the GMG cloud API -- the same API used by the official **GMG Prime** mobile app.
+A custom [Home Assistant](https://www.home-assistant.io/) integration that monitors and controls [Green Mountain Grills](https://greenmountaingrills.com/) (GMG) via the GMG cloud API — the same API used by the official **GMG Prime** mobile app.
+
+This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.com/c0ryd/ha-gmg-cloud), focused on reliability for long cooks on Home Assistant Container (tested target: **2026.12.x**).
+
+## What’s new in 2.2.0
+
+- Every known cloud endpoint is polled/used: periodic `GET /grill`, state, commands, Cognito auth/refresh
+- Diagnostic **raw cloud state** sensor with the full `/state` payload as attributes
+- Auto-created **disabled-by-default** diagnostic sensors for any unmapped state keys (nothing returned is dropped)
+- Opt-in **capture mode** (options toggle, off by default): redacted request/response JSONL under `config/gmg_cloud_captures/`, including JWT `exp`/`iat` metadata (never tokens/passwords/emails/serials)
+- Service `gmg_cloud.export_capture` plus recent captures in the diagnostics download
+- Repair issues / warnings when new field names or enum values appear
+- Optional passive TCP connect probe to `remote.gmgserver.net:8061` **only when capture is on** (no application bytes sent; protocol still unknown)
+
+## What’s new in 2.1.0
+
+- Domain services: set grill temp, set probe targets, set power mode (grill/smoke/pizza/off), refresh
+- Probe **target reached** binary sensors + `gmg_cloud_probe_target_reached` event
+- `gmg_cloud_low_pellets` event when warning code 2 asserts
+- Dedicated cook profile sensors: status, profile ID, step, remaining time (read-only from cloud state)
+- Smoothed probe ETA (EMA over the ~15 minute regression window)
+- Sample dashboard card + example automations below
+
+## What’s new in 2.0.0
+
+- Automatic setup retry when the cloud/internet is down; reauth flow for bad credentials
+- Entities go **unavailable** on API failures instead of showing stale values
+- Bounded single retry on 401/403 token refresh
+- Shared Home Assistant aiohttp session with request timeouts
+- Safer polling (~12s while cooking, 60s idle, short 5s burst after commands)
+- Mode changes never power-cycle a running/cooling grill; climate turn-on uses preferred mode
+- Diagnostics with redacted credentials; refresh token preferred over storing the password
+- Extra binary sensors (fan/auger/ignitor problems, connectivity, probe connected)
+- Pytest coverage and GitHub Actions for hassfest + HACS validation
 
 ## Features
 
-- **Grill temperature** monitoring (current and target)
-- **Food probe temperatures** (Probe 1 and Probe 2, current and target)
-- **Grill status** -- off, grilling, smoking, fan mode
-- **Low pellets alert** -- binary sensor that triggers when pellets are low
-- **Warning sensor** -- low pellets, fan disconnect, ignitor disconnect, auger disconnect
-- **Fire state** sensor -- off, startup, running, cool_down, fail, cold_smoke
-- **Cook profile** status -- active, paused, or none (with remaining time)
-- **Firmware version** and **last cloud update** timestamp
-- **Climate entity** with full control -- set grill temperature, power on/off
-- **Grill mode selection** -- grill, smoke, or pizza mode power-on
+- Grill temperature monitoring (current and target)
+- Food probe temperatures, targets, connected + target-reached sensors
+- Grill status, fire state, warnings, cook profile monitoring
+- Climate entity for temp setpoints and power on/off
+- Preferred grill mode selection (grill / smoke / pizza)
+- Low pellets and component problem binary sensors
+- Services for automations (temperature, probes, power mode)
 
 ## Prerequisites
 
 - A Green Mountain Grill with Wi-Fi connectivity in **Server Mode** (cloud-connected)
 - A GMG Prime app account (email + password)
-- Home Assistant 2024.1 or newer
+- Home Assistant **2024.12** or newer (recommended: 2026.12.x)
 
-## Installation
+## Repository maintainers
 
-### HACS (Recommended)
+For full HACS default-repo compliance (beyond custom-repository use), enable **Issues** on GitHub and add topics such as `home-assistant`, `hacs`, `custom-component`, and `integration`.
 
-1. Open HACS in your Home Assistant instance
-2. Click the three dots in the top right corner and select **Custom repositories**
-3. Add `https://github.com/c0ryd/ha-gmg-cloud` with category **Integration**
-4. Click **Install**
+## Installation via custom repository (HACS / Marketplace)
+
+1. Open **HACS** (or the built-in Marketplace custom repository UI)
+2. Add custom repository: `https://github.com/derekgdicamillo/ha-gmg-cloud`
+3. Category: **Integration**
+4. Download / install **Green Mountain Grill Cloud**
 5. Restart Home Assistant
+6. Go to **Settings → Devices & Services → Add Integration** and search for **Green Mountain Grill Cloud**
 
-### Manual Installation
+### Manual installation
 
-1. Download the latest release from [GitHub](https://github.com/c0ryd/ha-gmg-cloud/releases)
-2. Copy the `custom_components/gmg_cloud` folder to your Home Assistant `config/custom_components/` directory
-3. Restart Home Assistant
+1. Copy `custom_components/gmg_cloud` into your Home Assistant `config/custom_components/` directory
+2. Restart Home Assistant
+3. Add the integration from the UI
 
 ## Configuration
 
-1. Go to **Settings** > **Devices & Services** > **Add Integration**
-2. Search for **Green Mountain Grill Cloud**
-3. Enter your GMG Prime app credentials (email and password)
-4. The integration will discover your grill(s) automatically
+Enter your GMG Prime email and password once. After a successful login the integration stores a Cognito refresh token and removes the plaintext password from the config entry when possible. If the token later fails, Home Assistant prompts for reauthentication.
+
+Optional (integration options):
+
+- Default power-on mode (grill / smoke / pizza)
+- **Capture mode** (off by default) — see below
+
+YAML configuration with a password is **not** supported.
+
+### Capture mode (sharing results)
+
+Use this during a real cook (or a cold test) to discover unknown fields such as profile/timer/mode values:
+
+1. **Settings → Devices & Services → Green Mountain Grill Cloud → Configure**
+2. Enable **Capture mode** and submit (the entry reloads)
+3. Run your cook / exercise the Prime app features you care about
+4. Download **Download diagnostics** for the integration, and/or call service `gmg_cloud.export_capture`
+5. Files live under Home Assistant `config/gmg_cloud_captures/` (rotating `capture_<entry>.jsonl` and timestamped snapshots)
+6. Turn capture **off** when finished
+
+Captures redact Authorization tokens, passwords, emails, and mask serials. Auth metadata such as JWT expiry (`exp`/`iat`) is kept. Prefer sharing the diagnostics JSON or a snapshot from a cold grill / short test cook — never paste live tokens.
 
 ## Entities
 
@@ -54,91 +104,162 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that monit
 
 | Entity | Description |
 |--------|-------------|
-| GMG Grill | Shows current grill temp and target temp. Set target temperature (150-550°F). Switch between HEAT (power on) and OFF (power off). |
+| *(device name)* | Current/target grill temp. Heat/Off only. Turn-on uses the preferred mode. |
 
 ### Sensors
 
 | Entity | Description |
 |--------|-------------|
-| Food Probe 1 | Food probe 1 temperature |
-| Food Probe 2 | Food probe 2 temperature |
-| Target Grill Temp | Set grill temperature (blank when not set) |
-| Target Probe 1 Temp | Target temperature for food probe 1 |
-| Target Probe 2 Temp | Target temperature for food probe 2 |
-| Status | Grill operating state: off, grilling, smoking, fan_mode, offline |
-| Warning | Active warning: none, low_pellets, fan_disconnect, ignitor_disconnect, auger_disconnect |
-| Fire State | Fire/ignitor state: off, startup, running, cool_down, fail, cold_smoke (raw code + progress in attributes) |
-| Cook Profile | Cook profile status: none, active, paused (remaining time in attributes) |
-| Firmware Version | Current firmware version (diagnostic) |
-| Last Updated | Last cloud update timestamp (diagnostic) |
+| Grill temp / Food probes / Targets | Temperature readings |
+| Status | off, grilling, smoking, fan_mode, offline |
+| Warning / Fire state | Operational detail |
+| Cook profile / ID / Step / Remaining | Profile monitoring from cloud state |
+| Probe ETA | Smoothed estimate using ~15 minutes of samples |
+| Raw cloud state | Diagnostic; full `/state` JSON as attributes + unmapped key list |
+| Cloud field *name* | Disabled-by-default diagnostics auto-created for unmapped keys |
 
-### Number Controls
+### Number / Select
 
 | Entity | Description |
 |--------|-------------|
-| Probe 1 Target Temp | Set food probe 1 target temperature (100-250°F slider) |
-| Probe 2 Target Temp | Set food probe 2 target temperature (100-250°F slider) |
+| Probe 1/2 target temp | Set food probe targets (100–250°F) |
+| Grill mode | Preferred power-on mode only (does not restart a cook) |
 
-### Select Controls
-
-| Entity | Description |
-|--------|-------------|
-| Grill Mode | Select power-on mode: grill, smoke, or pizza. Changing while running restarts the grill in the new mode. |
-
-### Binary Sensors
+### Binary sensors
 
 | Entity | Description |
 |--------|-------------|
-| Low Pellets | ON when pellets are low, OFF otherwise. Device class: problem. |
+| Low pellets | `warningCode == 2` |
+| Fan / Auger / Ignitor problem | Component disconnect warnings (`5` / `4` / `3`) |
+| Connectivity | Grill reachable via cloud state endpoint |
+| Probe 1/2 connected | Heuristic from reported probe temp (`> 0`) |
+| Probe 1/2 target reached | Current ≥ target when a target is set |
 
-## Temperature Units
+## Services
 
-The grill reports temperatures in Fahrenheit. Home Assistant will automatically convert to your configured unit system. To display in Fahrenheit while keeping the rest of your system in Celsius:
+Target a GMG device from Developer Tools → Services or automations:
 
-1. Click on any temperature entity
-2. Click the gear icon (settings)
-3. Change **Unit of measurement** to °F
+| Service | Purpose |
+|---------|---------|
+| `gmg_cloud.set_grill_temperature` | `UT{NNN}!` (150–550°F) |
+| `gmg_cloud.set_probe_target` | `UF…!` / `Uf…!` for probe 1/2 |
+| `gmg_cloud.set_power_mode` | `UK001!` / `UK002!` / `UK003!` / `UN!` (refuses cool-down fights) |
+| `gmg_cloud.refresh` | Force an immediate poll |
+| `gmg_cloud.export_capture` | Copy redacted capture JSONL to a timestamped snapshot |
 
-## How It Works
+## Events
 
-This integration authenticates with AWS Cognito (the same auth used by the GMG Prime app) and polls the GMG cloud REST API every 30 seconds for grill state data. The protocol was reverse engineered from the GMG Prime Android app.
+| Event | When |
+|-------|------|
+| `gmg_cloud_probe_target_reached` | Probe target-reached binary sensor turns on |
+| `gmg_cloud_low_pellets` | Low pellets binary sensor turns on |
 
-### API Endpoints Used
+Event data includes `grill_id`, `grill_name`, and probe/warning details.
 
-- `GET /grill` -- Discover grills on the account
-- `GET /grill/{connectionType}|{grillId}/state` -- Poll grill state (temperatures, warnings, profile status, etc.)
-- `PUT /grill/{connectionType}|{grillId}/command` -- Send plaintext commands (set temp, power on/off, etc.)
+## Warning codes (pellets)
 
-### Supported Commands
+From GMG Prime app decompilation. Continuous hopper percentage is **not** exposed by the cloud state API used here.
 
-| Command | Description |
-|---------|-------------|
-| `UT{NNN}!` | Set grill target temperature (150-550°F) |
-| `UF{NNN}!` | Set food probe 1 target temperature |
-| `Uf{NNN}!` | Set food probe 2 target temperature |
-| `UK001!` | Power on in grill mode |
-| `UK002!` | Power on in smoke mode |
-| `UK003!` | Power on in pizza mode |
-| `UN!` | Power off |
+| Code | Meaning |
+|------|---------|
+| 0 | none |
+| 1 | fan_mode |
+| 2 | low_pellets |
+| 3 | ignitor_disconnect |
+| 4 | auger_disconnect |
+| 5 | fan_disconnect |
 
-## Current Limitations
+## Sample dashboard card
 
-- **Cloud-only** -- Requires internet connectivity. Local/Bluetooth control is not supported.
-- **Polling-based** -- Updates every 30 seconds. Not real-time.
-- **Food probe temp control** -- Probe target temps can be set via number entity sliders (100-250°F).
+Replace entity IDs with yours (Settings → Devices → your grill):
 
-## Roadmap
+```yaml
+type: entities
+title: GMG Peak
+entities:
+  - entity: climate.peak
+  - entity: sensor.peak_grill_temp
+  - entity: sensor.peak_food_probe_1
+  - entity: sensor.peak_probe_1_eta
+  - entity: binary_sensor.peak_probe_1_target_reached
+  - entity: binary_sensor.peak_low_pellets
+  - entity: binary_sensor.peak_connectivity
+  - entity: sensor.peak_cook_profile
+  - entity: sensor.peak_cook_profile_remaining
+  - entity: select.peak_grill_mode
+```
 
-- [x] Monitoring (temperature, status, warnings, pellet alerts)
-- [x] Command support (set grill temp, power on/off)
-- [x] Number entities for food probe target temperatures
-- [ ] Configurable polling interval
-- [ ] Cook profile management
-- [ ] Temperature alert automations
+## Example automations
 
-## Contributing
+```yaml
+automation:
+  - alias: GMG probe done notification
+    trigger:
+      - platform: event
+        event_type: gmg_cloud_probe_target_reached
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: Probe target reached
+          message: >-
+            {{ trigger.event.data.grill_name }} probe
+            {{ trigger.event.data.probe }} hit
+            {{ trigger.event.data.target_temp }}°F
 
-Contributions are welcome! If you have a GMG grill and want to help test or develop, please open an issue or PR.
+  - alias: GMG grill offline alert
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.peak_connectivity
+        to: "off"
+        for: "00:05:00"
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: Grill offline
+          message: Peak has been unreachable via GMG cloud for 5 minutes.
+
+  - alias: GMG low pellets alert
+    trigger:
+      - platform: event
+        event_type: gmg_cloud_low_pellets
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: Low pellets
+          message: "{{ trigger.event.data.grill_name }} reports low pellets."
+```
+
+## Temperature units
+
+The grill reports Fahrenheit. Home Assistant converts to your unit system. Override per-entity in entity settings if needed.
+
+## API map
+
+See **[docs/GMG_CLOUD_API_MAP.md](docs/GMG_CLOUD_API_MAP.md)** for the full cloud surface inventory (auth, endpoints, commands, state fields, enums, gaps).
+
+## How it works
+
+Authenticates with AWS Cognito (same as GMG Prime) and polls:
+
+- `GET /grill` — discover grills
+- `GET /grill/{connectionType}|{grillId}/state` — temperatures and status
+- `PUT /grill/{connectionType}|{grillId}/command` — plaintext commands (`UT…`, `UK00x!`, `UN!`, etc.)
+
+Polling is adaptive: about **12 seconds** while any grill is on, **60 seconds** when idle, and a short **5-second** burst after commands.
+
+## Intentionally not implemented (yet)
+
+- **Cook profile start/pause/resume/stop** — cloud state fields are monitored; write command payloads are **not guessed**
+- **Grill timers** — not present in the known state payload / command set used here
+- **Realtime TCP protocol** (`remote.gmgserver.net:8061`) — framing/auth unknown; capture mode may run a **passive connect-only** probe (no data written). Polling remains the control path
+- **Pellet fill percentage** — only the low-pellets warning code is available from cloud state
+
+## Limitations
+
+- Cloud-only (no local/Bluetooth control)
+- Polling-based (not true real-time)
+- Probe “connected” sensors are heuristic from reported temperatures
+- Mode changes while cooking only update the preferred next power-on mode
 
 ## Disclaimer
 

@@ -2,83 +2,114 @@
 from __future__ import annotations
 
 import logging
-import time
-from datetime import timedelta
+from dataclasses import dataclass, field
 
-import voluptuous as vol
-
-from homeassistant.config_entries import ConfigEntry, SOURCE_IMPORT
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-
-from .const import (
-    DOMAIN,
-    SCAN_INTERVAL,
-    SCAN_INTERVAL_ACTIVE,
-    SCAN_INTERVAL_IDLE,
-    SCAN_INTERVAL_BURST,
-    SCAN_BURST_DURATION,
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryError,
+    ConfigEntryNotReady,
 )
-from .api import GMGCloudApi, GMGApiError, GMGAuthError
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+from .api import GMGApiError, GMGAuthError, GMGCloudApi
+from .capture import CaptureRecorder
+from .const import (
+    CONF_CAPTURE_MODE,
+    CONF_PREFERRED_MODE,
+    CONF_REFRESH_TOKEN,
+    DOMAIN,
+    GRILL_MODE_GRILL,
+)
+from .coordinator import GMGCloudCoordinator
+from .discovery import FieldDiscovery
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.CLIMATE, Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SELECT]
-
-CONFIG_SCHEMA = vol.Schema(
-    {
-        DOMAIN: vol.Schema(
-            {
-                vol.Required(CONF_EMAIL): cv.string,
-                vol.Required(CONF_PASSWORD): cv.string,
-            }
-        )
-    },
-    extra=vol.ALLOW_EXTRA,
-)
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.CLIMATE,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SENSOR,
+]
 
 
-async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Set up the GMG Cloud component from YAML."""
-    if DOMAIN not in config:
-        return True
+@dataclass
+class GMGCloudData:
+    """Runtime data for a GMG Cloud config entry."""
 
-    conf = config[DOMAIN]
-    
-    hass.async_create_task(
-        hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={"source": SOURCE_IMPORT},
-            data={
-                CONF_EMAIL: conf[CONF_EMAIL],
-                CONF_PASSWORD: conf[CONF_PASSWORD],
-            },
-        )
-    )
-    
-    return True
+    api: GMGCloudApi
+    coordinator: GMGCloudCoordinator
+    grills: list[dict]
+    preferred_modes: dict[str, str] = field(default_factory=dict)
+    capture: CaptureRecorder | None = None
+    discovery: FieldDiscovery | None = None
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+type GMGConfigEntry = ConfigEntry[GMGCloudData]
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: GMGConfigEntry) -> bool:
     """Set up GMG Cloud from a config entry."""
     email = entry.data[CONF_EMAIL]
-    password = entry.data[CONF_PASSWORD]
+    password = entry.data.get(CONF_PASSWORD)
+    refresh_token = entry.data.get(CONF_REFRESH_TOKEN)
 
-    api = GMGCloudApi(email, password)
+    if not password and not refresh_token:
+        raise ConfigEntryAuthFailed("Missing GMG credentials; reauthentication required")
+
+    capture = CaptureRecorder(
+        hass,
+        entry.entry_id,
+        enabled=bool(entry.options.get(CONF_CAPTURE_MODE, False)),
+    )
+    discovery = FieldDiscovery(hass, entry.entry_id)
+
+    api = GMGCloudApi(
+        hass,
+        email,
+        password=password,
+        refresh_token=refresh_token,
+        session=async_get_clientsession(hass),
+    )
+    api.set_capture(capture)
 
     try:
         await api.async_authenticate()
     except GMGAuthError as err:
-        _LOGGER.error("Failed to authenticate with GMG: %s", err)
-        return False
+        raise ConfigEntryAuthFailed(f"GMG authentication failed: {err}") from err
+    except Exception as err:
+        raise ConfigEntryNotReady(f"Unable to reach GMG cloud: {err}") from err
 
-    # Get initial list of grills
-    grills = await api.async_get_grills()
+    # Persist refresh token and drop plaintext password when possible
+    new_data = {**entry.data}
+    token = api.refresh_token
+    data_changed = False
+    if token and entry.data.get(CONF_REFRESH_TOKEN) != token:
+        new_data[CONF_REFRESH_TOKEN] = token
+        data_changed = True
+    if password and token and CONF_PASSWORD in new_data:
+        new_data.pop(CONF_PASSWORD, None)
+        data_changed = True
+        _LOGGER.debug("Removed plaintext password from config entry after token store")
+    if data_changed:
+        hass.config_entries.async_update_entry(entry, data=new_data)
+
+    try:
+        grills = await api.async_get_grills()
+    except GMGAuthError as err:
+        raise ConfigEntryAuthFailed(str(err)) from err
+    except GMGApiError as err:
+        raise ConfigEntryNotReady(f"Unable to list grills: {err}") from err
+
     if not grills:
-        _LOGGER.error("No grills found for account %s", email)
-        return False
+        raise ConfigEntryError(f"No grills found for account {email}")
+
+    for grill in grills:
+        discovery.observe_grill_info(grill)
 
     _LOGGER.info("Found %d grill(s) for account %s", len(grills), email)
     for grill in grills:
@@ -89,102 +120,42 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             grill.get("connectionType"),
         )
 
-    # Burst mode state: timestamp until which burst polling is active
-    burst_state = {"until": 0.0}
-
-    def trigger_burst() -> None:
-        """Activate burst polling (1s) for the next SCAN_BURST_DURATION seconds.
-
-        Called by entities after sending a command so the dashboard
-        reflects changes almost instantly.
-        """
-        burst_state["until"] = time.monotonic() + SCAN_BURST_DURATION
-        coordinator.update_interval = timedelta(seconds=SCAN_INTERVAL_BURST)
-        _LOGGER.debug(
-            "Burst polling activated for %ds at %ds interval",
-            SCAN_BURST_DURATION,
-            SCAN_INTERVAL_BURST,
-        )
-
-    async def async_update_data() -> dict:
-        """Fetch data from API.
-
-        Uses the correct endpoint: /grill/{connectionType}|{grillId}/state
-        discovered from app decompilation.
-
-        Dynamically adjusts polling interval:
-        - 1s  burst mode for 30s after a command is sent
-        - 2s  when any grill is actively cooking (grillState > 0)
-        - 60s when all grills are off
-        """
-        try:
-            data = {"grills": {}}
-            any_active = False
-            for grill in api.get_cached_grills():
-                grill_id = grill.get("grillId")
-                if grill_id:
-                    state = await api.async_get_grill_state(grill)
-                    data["grills"][grill_id] = {
-                        "info": grill,
-                        "state": state,
-                        "online": state is not None,
-                    }
-                    if state and state.get("grillState", 0) > 0:
-                        any_active = True
-
-            # Determine the right polling interval
-            now = time.monotonic()
-            if now < burst_state["until"]:
-                # Burst mode still active -- keep 1s polling
-                new_interval = SCAN_INTERVAL_BURST
-                mode_label = "burst"
-            elif any_active:
-                new_interval = SCAN_INTERVAL_ACTIVE
-                mode_label = "active"
-            else:
-                new_interval = SCAN_INTERVAL_IDLE
-                mode_label = "idle"
-
-            if coordinator.update_interval != timedelta(seconds=new_interval):
-                _LOGGER.debug(
-                    "Adjusting polling interval to %ds (%s)",
-                    new_interval,
-                    mode_label,
-                )
-                coordinator.update_interval = timedelta(seconds=new_interval)
-
-            return data
-        except GMGApiError as err:
-            raise UpdateFailed(f"Error communicating with API: {err}") from err
-
-    coordinator = DataUpdateCoordinator(
-        hass,
-        _LOGGER,
-        name=DOMAIN,
-        update_method=async_update_data,
-        update_interval=timedelta(seconds=SCAN_INTERVAL),
-    )
-
-    # Fetch initial data
-    await coordinator.async_config_entry_first_refresh()
-
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = {
-        "api": api,
-        "coordinator": coordinator,
-        "grills": grills,
-        "trigger_burst": trigger_burst,
+    default_mode = entry.options.get(CONF_PREFERRED_MODE, GRILL_MODE_GRILL)
+    preferred_modes = {
+        grill.get("grillId", "unknown"): default_mode for grill in grills
     }
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    coordinator = GMGCloudCoordinator(
+        hass,
+        entry,
+        api,
+        capture=capture,
+        discovery=discovery,
+    )
+    await coordinator.async_config_entry_first_refresh()
 
+    entry.runtime_data = GMGCloudData(
+        api=api,
+        coordinator=coordinator,
+        grills=grills,
+        preferred_modes=preferred_modes,
+        capture=capture,
+        discovery=discovery,
+    )
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    from .services import async_register_services
+
+    async_register_services(hass)
+    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: GMGConfigEntry) -> bool:
     """Unload a config entry."""
-    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        data = hass.data[DOMAIN].pop(entry.entry_id)
-        await data["api"].async_close()
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
-    return unload_ok
+
+async def async_reload_entry(hass: HomeAssistant, entry: GMGConfigEntry) -> None:
+    """Reload when options change."""
+    await hass.config_entries.async_reload(entry.entry_id)

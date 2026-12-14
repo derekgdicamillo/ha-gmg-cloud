@@ -1,19 +1,22 @@
 """GMG Cloud API Client."""
 from __future__ import annotations
 
+import json
 import logging
-import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 import aiohttp
 
 from .const import (
-    COGNITO_USER_POOL_ID,
-    COGNITO_CLIENT_ID,
-    COGNITO_REGION,
     API_BASE_URL,
+    API_TIMEOUT,
+    COGNITO_CLIENT_ID,
+    COGNITO_USER_POOL_ID,
 )
+
+if TYPE_CHECKING:
+    from .capture import CaptureRecorder
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,27 +35,100 @@ class GMGCloudApi:
     Discovered from reverse engineering the GMG Prime Flutter app:
     - Auth: AWS Cognito SRP (us-east-1)
     - State endpoint: GET /grill/{connectionType}|{grillId}/state
-    - Command endpoint: POST /grill/{connectionType}|{grillId}/command
+    - Command endpoint: PUT /grill/{connectionType}|{grillId}/command
       (Content-Type: application/octet-stream)
     """
 
-    def __init__(self, email: str, password: str) -> None:
-        """Initialize the API client."""
+    def __init__(
+        self,
+        hass: Any,
+        email: str,
+        *,
+        password: str | None = None,
+        refresh_token: str | None = None,
+        session: aiohttp.ClientSession | None = None,
+    ) -> None:
+        """Initialize the API client.
+
+        ``hass`` must provide ``async_add_executor_job`` (Home Assistant or a test double).
+        """
+        self.hass = hass
         self.email = email
         self.password = password
+        self._refresh_token = refresh_token
         self._id_token: str | None = None
-        self._cognito: Any = None  # Cognito instance for token refresh
-        self._session: aiohttp.ClientSession | None = None
+        self._cognito: Any = None
+        self._session = session
         self._grills: list[dict] = []
+        self._timeout = aiohttp.ClientTimeout(total=API_TIMEOUT)
+        self._capture: CaptureRecorder | None = None
+
+    def set_capture(self, capture: CaptureRecorder | None) -> None:
+        """Attach or clear the opt-in capture recorder."""
+        self._capture = capture
+
+    def _auth_claims(self) -> dict[str, Any] | None:
+        """Return redacted JWT claim metadata for capture (never the token)."""
+        if not self._capture or not self._capture.enabled:
+            return None
+        from .capture import jwt_claims
+
+        return jwt_claims(self._id_token)
+
+    def _maybe_capture_http(
+        self,
+        *,
+        method: str,
+        url: str,
+        status: int | None,
+        request_meta: dict[str, Any] | None = None,
+        response_body: Any = None,
+    ) -> None:
+        """Record a redacted HTTP exchange when capture is enabled."""
+        if not self._capture or not self._capture.enabled:
+            return
+        self._capture.record_http(
+            method=method,
+            url=url,
+            status=status,
+            request_meta=request_meta,
+            response_body=response_body,
+            auth_claims=self._auth_claims(),
+        )
+
+    @property
+    def refresh_token(self) -> str | None:
+        """Return the current Cognito refresh token, if any."""
+        if self._cognito and getattr(self._cognito, "refresh_token", None):
+            return self._cognito.refresh_token
+        return self._refresh_token
 
     async def async_authenticate(self) -> bool:
-        """Authenticate with AWS Cognito."""
+        """Authenticate with AWS Cognito using password or refresh token."""
         try:
-            loop = asyncio.get_event_loop()
-            self._id_token = await loop.run_in_executor(
-                None, self._sync_authenticate
+            self._id_token = await self.hass.async_add_executor_job(
+                self._sync_authenticate
             )
+            if self._capture and self._capture.enabled:
+                self._capture.record(
+                    "auth",
+                    {
+                        "method": "password" if self.password else "refresh_token",
+                        "success": self._id_token is not None,
+                        "auth_claims": self._auth_claims(),
+                    },
+                )
             return self._id_token is not None
+        except GMGAuthError:
+            if self._capture and self._capture.enabled:
+                self._capture.record(
+                    "auth",
+                    {
+                        "method": "password" if self.password else "refresh_token",
+                        "success": False,
+                    },
+                )
+            raise
         except Exception as err:
             _LOGGER.error("Authentication failed: %s", err)
             raise GMGAuthError(f"Authentication failed: {err}") from err
@@ -61,162 +137,232 @@ class GMGCloudApi:
         """Synchronous authentication with Cognito."""
         try:
             from pycognito import Cognito
-        except ImportError:
-            _LOGGER.error("pycognito not installed")
-            raise GMGAuthError("pycognito package not installed")
+        except ImportError as err:
+            raise GMGAuthError("pycognito package not installed") from err
 
-        u = Cognito(
+        cognito = Cognito(
             COGNITO_USER_POOL_ID,
             COGNITO_CLIENT_ID,
             username=self.email,
         )
-        u.authenticate(password=self.password)
-        self._cognito = u
+
+        if self._refresh_token and not self.password:
+            cognito.refresh_token = self._refresh_token
+            try:
+                cognito.renew_access_token()
+            except Exception as err:
+                raise GMGAuthError(f"Refresh token invalid: {err}") from err
+        elif self.password:
+            try:
+                cognito.authenticate(password=self.password)
+            except Exception as err:
+                raise GMGAuthError(f"Invalid credentials: {err}") from err
+        else:
+            raise GMGAuthError("No credentials available")
+
+        self._cognito = cognito
+        self._refresh_token = cognito.refresh_token
         _LOGGER.info("Authenticated with GMG Cloud as %s", self.email)
-        return u.id_token
+        return cognito.id_token
 
     async def _async_refresh_token(self) -> bool:
         """Refresh the authentication token if expired."""
-        if not self._cognito:
-            return await self.async_authenticate()
+        if not self._cognito and not self._refresh_token and not self.password:
+            return False
         try:
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(None, self._sync_refresh_token)
+            await self.hass.async_add_executor_job(self._sync_refresh_token)
+            if self._capture and self._capture.enabled:
+                self._capture.record(
+                    "auth_refresh",
+                    {"success": True, "auth_claims": self._auth_claims()},
+                )
             return True
         except Exception as err:
             _LOGGER.warning("Token refresh failed, re-authenticating: %s", err)
-            return await self.async_authenticate()
+            if self._capture and self._capture.enabled:
+                self._capture.record(
+                    "auth_refresh",
+                    {"success": False, "error": str(err)},
+                )
+            if self.password or self._refresh_token:
+                try:
+                    return await self.async_authenticate()
+                except GMGAuthError:
+                    return False
+            return False
 
     def _sync_refresh_token(self) -> None:
         """Synchronous token refresh."""
+        if not self._cognito:
+            from pycognito import Cognito
+
+            self._cognito = Cognito(
+                COGNITO_USER_POOL_ID,
+                COGNITO_CLIENT_ID,
+                username=self.email,
+            )
+            if self._refresh_token:
+                self._cognito.refresh_token = self._refresh_token
         self._cognito.renew_access_token()
         self._id_token = self._cognito.id_token
+        self._refresh_token = self._cognito.refresh_token
 
-    async def _ensure_session(self) -> aiohttp.ClientSession:
-        """Get or create aiohttp session."""
+    def _get_session(self) -> aiohttp.ClientSession:
+        """Return the provided session or Home Assistant's shared session."""
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
+            from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+            self._session = async_get_clientsession(self.hass)
         return self._session
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, content_type: str = "application/json") -> dict[str, str]:
         """Get API headers. No Bearer prefix per GMG API."""
         return {
-            "Authorization": self._id_token,
-            "Content-Type": "application/json",
+            "Authorization": self._id_token or "",
+            "Content-Type": content_type,
         }
 
     @staticmethod
     def _grill_path(grill: dict) -> str:
-        """Build the grill path segment: {connectionType}|{grillId}.
-
-        Discovered from app decompilation: the API uses the 'sk' field format
-        e.g. 'Grill|remote|41029462' -> path segment 'remote|41029462'.
-        """
+        """Build the grill path segment: {connectionType}|{grillId}."""
         conn_type = grill.get("connectionType", "remote")
         grill_id = grill.get("grillId", "")
         return quote(f"{conn_type}|{grill_id}", safe="")
 
-    async def async_get_grills(self) -> list[dict]:
-        """Get list of grills for the account."""
+    async def _request_raw(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        data: bytes | None = None,
+        auth_retry: bool = False,
+    ) -> tuple[int, bytes]:
+        """Perform an HTTP request with a single 401/403 refresh retry.
+
+        Returns (status_code, body_bytes).
+        """
         if not self._id_token:
             raise GMGApiError("Not authenticated")
 
-        session = await self._ensure_session()
-        url = f"{API_BASE_URL}/grill"
+        session = self._get_session()
+        req_headers = headers or self._headers()
 
         try:
-            async with session.get(url, headers=self._headers()) as response:
-                if response.status == 200:
-                    self._grills = await response.json()
-                    return self._grills
-                elif response.status in (401, 403):
-                    _LOGGER.info("Token expired, refreshing...")
-                    if await self._async_refresh_token():
-                        return await self.async_get_grills()
-                    return []
-                else:
-                    text = await response.text()
-                    _LOGGER.error("Failed to get grills: %s - %s", response.status, text)
-                    return []
-        except Exception as err:
-            _LOGGER.error("Error getting grills: %s", err)
-            return []
+            async with session.request(
+                method,
+                url,
+                headers=req_headers,
+                data=data,
+                timeout=self._timeout,
+            ) as response:
+                body = await response.read()
+                status = response.status
+        except TimeoutError as err:
+            raise GMGApiError(f"Request timed out: {url}") from err
+        except aiohttp.ClientError as err:
+            raise GMGApiError(f"Request failed: {err}") from err
+
+        if status in (401, 403):
+            if auth_retry:
+                raise GMGAuthError("Authentication failed after token refresh")
+            _LOGGER.info("Token expired, refreshing...")
+            if not await self._async_refresh_token():
+                raise GMGAuthError("Unable to refresh authentication token")
+            retry_headers = dict(req_headers)
+            retry_headers["Authorization"] = self._id_token or ""
+            return await self._request_raw(
+                method,
+                url,
+                headers=retry_headers,
+                data=data,
+                auth_retry=True,
+            )
+
+        return status, body
+
+    async def async_get_grills(self) -> list[dict]:
+        """Get list of grills for the account."""
+        url = f"{API_BASE_URL}/grill"
+        status, body = await self._request_raw("GET", url)
+        if status == 200:
+            self._grills = json.loads(body.decode())
+            self._maybe_capture_http(
+                method="GET",
+                url=url,
+                status=status,
+                response_body=self._grills,
+            )
+            return self._grills
+        self._maybe_capture_http(
+            method="GET",
+            url=url,
+            status=status,
+            response_body=body.decode(errors="replace")[:500],
+        )
+        raise GMGApiError(
+            f"Failed to get grills: {status} - {body.decode(errors='replace')[:200]}"
+        )
 
     async def async_get_grill_state(self, grill: dict) -> dict | None:
         """Get current state of a grill.
 
-        Uses the correct endpoint: /grill/{connectionType}|{grillId}/state
+        Returns None when the grill is offline (HTTP 404).
+        Raises on auth or unexpected API/network errors.
         """
-        if not self._id_token:
-            raise GMGApiError("Not authenticated")
-
-        session = await self._ensure_session()
         path = self._grill_path(grill)
         url = f"{API_BASE_URL}/grill/{path}/state"
-
-        try:
-            async with session.get(url, headers=self._headers()) as response:
-                if response.status == 200:
-                    return await response.json()
-                elif response.status in (401, 403):
-                    _LOGGER.info("Token expired, refreshing...")
-                    if await self._async_refresh_token():
-                        return await self.async_get_grill_state(grill)
-                    return None
-                elif response.status == 404:
-                    _LOGGER.debug("Grill %s not currently online", grill.get("grillId"))
-                    return None
-                else:
-                    text = await response.text()
-                    _LOGGER.warning("Failed to get grill state: %s - %s", response.status, text[:200])
-                    return None
-        except Exception as err:
-            _LOGGER.error("Error getting grill state: %s", err)
+        status, body = await self._request_raw("GET", url)
+        if status == 200:
+            state = json.loads(body.decode())
+            self._maybe_capture_http(
+                method="GET",
+                url=url,
+                status=status,
+                response_body=state,
+            )
+            return state
+        if status == 404:
+            _LOGGER.debug("Grill %s not currently online", grill.get("grillId"))
+            self._maybe_capture_http(
+                method="GET",
+                url=url,
+                status=status,
+                response_body={"offline": True},
+            )
             return None
+        self._maybe_capture_http(
+            method="GET",
+            url=url,
+            status=status,
+            response_body=body.decode(errors="replace")[:500],
+        )
+        raise GMGApiError(
+            f"Failed to get grill state: {status} - {body.decode(errors='replace')[:200]}"
+        )
 
-    async def async_send_command(
-        self, grill: dict, command_data: bytes
-    ) -> bool:
-        """Send command to grill.
-
-        Uses the correct endpoint: /grill/{connectionType}|{grillId}/command
-        with Content-Type: application/octet-stream (binary payload).
-        """
-        if not self._id_token:
-            raise GMGApiError("Not authenticated")
-
-        session = await self._ensure_session()
+    async def async_send_command(self, grill: dict, command_data: bytes) -> bool:
+        """Send command to grill as application/octet-stream."""
         path = self._grill_path(grill)
         url = f"{API_BASE_URL}/grill/{path}/command"
-
-        headers = {
-            "Authorization": self._id_token,
-            "Content-Type": "application/octet-stream",
-        }
-
-        try:
-            async with session.put(url, headers=headers, data=command_data) as response:
-                if response.status in (200, 201, 202):
-                    _LOGGER.info("Command sent successfully to %s", grill.get("grillId"))
-                    return True
-                elif response.status in (401, 403):
-                    _LOGGER.info("Token expired, refreshing...")
-                    if await self._async_refresh_token():
-                        return await self.async_send_command(grill, command_data)
-                    return False
-                else:
-                    text = await response.text()
-                    _LOGGER.error("Failed to send command: %s - %s", response.status, text[:200])
-                    return False
-        except Exception as err:
-            _LOGGER.error("Error sending command: %s", err)
-            return False
-
-    # ── Command helpers ──────────────────────────────────────────────
-    # Plaintext ASCII commands discovered from GMG Prime app decompilation.
-    # Sent via PUT /grill/{connectionType}|{grillId}/command
-    # with Content-Type: application/octet-stream.  No encryption needed
-    # on the REST path (encryption is BLE-only).
+        headers = self._headers("application/octet-stream")
+        cmd_text = command_data.decode(errors="replace")
+        status, body = await self._request_raw(
+            "PUT", url, headers=headers, data=command_data
+        )
+        self._maybe_capture_http(
+            method="PUT",
+            url=url,
+            status=status,
+            request_meta={"command": cmd_text, "content_type": "application/octet-stream"},
+            response_body=body.decode(errors="replace")[:500] if body else None,
+        )
+        if status in (200, 201, 202):
+            _LOGGER.info("Command sent successfully to %s", grill.get("grillId"))
+            return True
+        raise GMGApiError(
+            f"Failed to send command: {status} - {body.decode(errors='replace')[:200]}"
+        )
 
     async def async_set_grill_temp(self, grill: dict, temp: int) -> bool:
         """Set grill target temperature (150-550°F). Command: UT{NNN}!"""
@@ -245,15 +391,22 @@ class GMGCloudApi:
         """Power on in pizza mode. Command: UK003!"""
         return await self.async_send_command(grill, b"UK003!")
 
+    async def async_power_on_mode(self, grill: dict, mode: str) -> bool:
+        """Power on in the requested mode (grill/smoke/pizza)."""
+        if mode == "smoke":
+            return await self.async_power_on_smoke(grill)
+        if mode == "pizza":
+            return await self.async_power_on_pizza(grill)
+        return await self.async_power_on_grill(grill)
+
     async def async_power_off(self, grill: dict) -> bool:
         """Power off the grill. Command: UN!"""
         return await self.async_send_command(grill, b"UN!")
 
-    async def async_close(self) -> None:
-        """Close the API session."""
-        if self._session and not self._session.closed:
-            await self._session.close()
-
     def get_cached_grills(self) -> list[dict]:
         """Get cached list of grills."""
         return self._grills
+
+    def set_cached_grills(self, grills: list[dict]) -> None:
+        """Update the cached grill list."""
+        self._grills = grills

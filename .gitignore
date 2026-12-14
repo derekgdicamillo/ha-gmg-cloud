@@ -5,9 +5,13 @@ __pycache__/
 venv/
 .env
 .env.local
+.pytest_cache/
+.coverage
+htmlcov/
 
 .idea/
 .vscode/
 .DS_Store
 *.swp
 *.swo
+

@@ -9,97 +9,66 @@ from homeassistant.components.climate import (
     ClimateEntityFeature,
     HVACMode,
 )
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature, ATTR_TEMPERATURE
+from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import (
-    CoordinatorEntity,
-    DataUpdateCoordinator,
-)
 
+from . import GMGConfigEntry
+from .api import GMGApiError
 from .const import (
-    DOMAIN,
-    MIN_TEMP_F,
-    MAX_TEMP_F,
-    GRILL_MODE_OFF,
     GRILL_MODE_GRILL,
-    GRILL_MODE_SMOKE,
+    MAX_TEMP_F,
+    MIN_TEMP_F,
 )
-from .api import GMGCloudApi
+from .coordinator import GMGCloudCoordinator
+from .entity import GMGBaseEntity
 
 _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: GMGConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up GMG climate entities."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    coordinator = data["coordinator"]
-    api = data["api"]
-    grills = data["grills"]
-    trigger_burst = data.get("trigger_burst")
-
-    entities = []
-    for grill in grills:
-        entities.append(GMGClimateEntity(coordinator, api, grill, trigger_burst))
-
-    async_add_entities(entities)
+    data = entry.runtime_data
+    async_add_entities(
+        GMGClimateEntity(data.coordinator, data, grill)
+        for grill in data.grills
+    )
 
 
-class GMGClimateEntity(CoordinatorEntity, ClimateEntity):
+class GMGClimateEntity(GMGBaseEntity, ClimateEntity):
     """GMG Grill climate entity."""
 
-    _attr_has_entity_name = True
+    # Primary entity: use the device name only (avoids doubled names).
+    _attr_name = None
     _attr_temperature_unit = UnitOfTemperature.FAHRENHEIT
-    _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT, HVACMode.FAN_ONLY]
-    _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
+    _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
+    _attr_supported_features = (
+        ClimateEntityFeature.TARGET_TEMPERATURE
+        | ClimateEntityFeature.TURN_ON
+        | ClimateEntityFeature.TURN_OFF
+    )
     _attr_min_temp = MIN_TEMP_F
     _attr_max_temp = MAX_TEMP_F
     _attr_target_temperature_step = 5
 
     def __init__(
         self,
-        coordinator: DataUpdateCoordinator,
-        api: GMGCloudApi,
+        coordinator: GMGCloudCoordinator,
+        runtime: Any,
         grill: dict,
-        trigger_burst: callable = None,
     ) -> None:
         """Initialize the climate entity."""
-        super().__init__(coordinator)
-        self._api = api
-        self._grill = grill
-        self._trigger_burst = trigger_burst
-        self._grill_id = grill.get("grillId", "unknown")
-        self._grill_name = grill.get("grillName", "GMG Grill")
-        
+        super().__init__(coordinator, grill)
+        self._runtime = runtime
+        self._api = runtime.api
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}"
-        self._attr_name = self._grill_name
-        
-        # State
-        self._target_temp: float | None = 225  # Default smoking temp
+        self._target_temp: float | None = None
         self._current_temp: float | None = None
         self._hvac_mode = HVACMode.OFF
-        self._is_online = False
-
-    @property
-    def device_info(self) -> dict[str, Any]:
-        """Return device info."""
-        return {
-            "identifiers": {(DOMAIN, self._grill_id)},
-            "name": self._grill_name,
-            "manufacturer": "Green Mountain Grills",
-            "model": self._grill.get("bleName", "GMG Grill"),
-        }
-
-    @property
-    def available(self) -> bool:
-        """Return if entity is available."""
-        # Always available for control, but state may be unknown
-        return True
 
     @property
     def hvac_mode(self) -> HVACMode:
@@ -119,91 +88,126 @@ class GMGClimateEntity(CoordinatorEntity, ClimateEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return extra state attributes."""
-        attrs = {
+        attrs: dict[str, Any] = {
             "grill_id": self._grill_id,
             "connection_type": self._grill.get("connectionType"),
-            "online": self._is_online,
+            "preferred_mode": self._runtime.preferred_modes.get(
+                self._grill_id, GRILL_MODE_GRILL
+            ),
         }
-        # Add live state fields if available
-        if self.coordinator.data:
-            grill_data = self.coordinator.data.get("grills", {}).get(self._grill_id)
-            if grill_data and grill_data.get("state"):
-                state = grill_data["state"]
-                attrs.update({
+        state = self.grill_state
+        if state:
+            attrs.update(
+                {
                     "fire_state": state.get("fireState"),
                     "grill_state": state.get("grillState"),
                     "grill_mode": state.get("grillMode"),
                     "warning_code": state.get("warningCode"),
                     "firmware_version": state.get("firmwareVersion"),
                     "last_updated": state.get("lastUpdated"),
-                })
+                }
+            )
         return attrs
 
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
-        if self.coordinator.data:
-            grill_data = self.coordinator.data.get("grills", {}).get(self._grill_id)
-            if grill_data:
-                self._is_online = grill_data.get("online", False)
-                state = grill_data.get("state")
-                if state:
-                    # Parse state data -- field names from the API response
-                    self._current_temp = state.get("grillTemp")
-                    target = state.get("setGrillTemp")
-                    if target and target > 0:
-                        self._target_temp = target
+        state = self.grill_state
+        if state:
+            self._current_temp = state.get("grillTemp")
+            target = state.get("setGrillTemp")
+            if target and target > 0:
+                self._target_temp = target
+            else:
+                self._target_temp = None
 
-                    # Determine HVAC mode from grillState enum
-                    # grillState: 0=off, 1=grillMode, 2=fanMode, 3=smokeMode
-                    grill_state = state.get("grillState", 0)
-                    if grill_state in (1, 3):  # grillMode or smokeMode
-                        self._hvac_mode = HVACMode.HEAT
-                    elif grill_state == 2:  # fanMode (cool-down cycle)
-                        self._hvac_mode = HVACMode.FAN_ONLY
-                    else:
-                        self._hvac_mode = HVACMode.OFF
-                else:
-                    self._is_online = False
+            # grillState: 0=off, 1=grillMode, 2=fanMode (cool-down), 3=smokeMode
+            grill_state = state.get("grillState", 0)
+            if grill_state in (1, 3):
+                self._hvac_mode = HVACMode.HEAT
+            else:
+                # Off and cool-down both report OFF (fan-only is not controllable)
+                self._hvac_mode = HVACMode.OFF
+        else:
+            self._current_temp = None
+            self._target_temp = None
+            self._hvac_mode = HVACMode.OFF
 
         self.async_write_ha_state()
 
-    def _activate_burst(self) -> None:
-        """Activate burst polling after a command."""
-        if self._trigger_burst:
-            self._trigger_burst()
+    def _preferred_mode(self) -> str:
+        """Return the preferred power-on mode for this grill."""
+        return self._runtime.preferred_modes.get(self._grill_id, GRILL_MODE_GRILL)
+
+    def _grill_operating_state(self) -> int:
+        """Return current grillState code, or 0 if unknown."""
+        state = self.grill_state
+        if not state:
+            return 0
+        return int(state.get("grillState", 0) or 0)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Set HVAC mode (power on/off).
+        """Set HVAC mode (power on/off) without fighting cool-down."""
+        grill_state = self._grill_operating_state()
 
-        Power on defaults to grill mode. Use the grill_mode service
-        or extra state attributes to switch between grill/smoke/pizza.
-        """
         if hvac_mode == HVACMode.OFF:
-            if await self._api.async_power_off(self._grill):
-                self._hvac_mode = HVACMode.OFF
-                self.async_write_ha_state()
-                self._activate_burst()
-                await self.coordinator.async_request_refresh()
-        elif hvac_mode == HVACMode.HEAT:
-            if await self._api.async_power_on_grill(self._grill):
-                self._hvac_mode = HVACMode.HEAT
-                self.async_write_ha_state()
-                self._activate_burst()
-                await self.coordinator.async_request_refresh()
+            if grill_state == 0:
+                return
+            if grill_state == 2:
+                _LOGGER.info(
+                    "Grill %s is already in cool-down; not sending power off again",
+                    self._grill_id,
+                )
+                return
+            try:
+                await self._api.async_power_off(self._grill)
+            except GMGApiError as err:
+                _LOGGER.error("Failed to power off grill: %s", err)
+                return
+            self._hvac_mode = HVACMode.OFF
+            self.async_write_ha_state()
+            self.coordinator.trigger_burst()
+            await self.coordinator.async_request_refresh()
+            return
+
+        if hvac_mode == HVACMode.HEAT:
+            if grill_state in (1, 3):
+                _LOGGER.debug("Grill %s already running; ignoring turn on", self._grill_id)
+                return
+            if grill_state == 2:
+                _LOGGER.warning(
+                    "Grill %s is cooling down; refusing power on to avoid interrupting shutdown",
+                    self._grill_id,
+                )
+                return
+            mode = self._preferred_mode()
+            try:
+                await self._api.async_power_on_mode(self._grill, mode)
+            except GMGApiError as err:
+                _LOGGER.error("Failed to power on grill: %s", err)
+                return
+            self._hvac_mode = HVACMode.HEAT
+            self.async_write_ha_state()
+            self.coordinator.trigger_burst()
+            await self.coordinator.async_request_refresh()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set grill target temperature (150-550°F)."""
-        if ATTR_TEMPERATURE in kwargs:
-            temp = int(kwargs[ATTR_TEMPERATURE])
-            if await self._api.async_set_grill_temp(self._grill, temp):
-                self._target_temp = temp
-                self.async_write_ha_state()
-                self._activate_burst()
-                await self.coordinator.async_request_refresh()
+        if ATTR_TEMPERATURE not in kwargs:
+            return
+        temp = int(kwargs[ATTR_TEMPERATURE])
+        try:
+            await self._api.async_set_grill_temp(self._grill, temp)
+        except GMGApiError as err:
+            _LOGGER.error("Failed to set grill temperature: %s", err)
+            return
+        self._target_temp = temp
+        self.async_write_ha_state()
+        self.coordinator.trigger_burst()
+        await self.coordinator.async_request_refresh()
 
     async def async_turn_on(self) -> None:
-        """Turn the grill on."""
+        """Turn the grill on using the preferred mode."""
         await self.async_set_hvac_mode(HVACMode.HEAT)
 
     async def async_turn_off(self) -> None:

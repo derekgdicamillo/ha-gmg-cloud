@@ -8,15 +8,233 @@
           "email": "Email",
           "password": "Password"
         }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate GMG Cloud",
+        "description": "Enter the password for {email}",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
       "invalid_auth": "Invalid email or password",
+      "cannot_connect": "Unable to connect to the GMG cloud API",
       "no_grills": "No grills found on this account",
       "unknown": "Unexpected error occurred"
     },
     "abort": {
-      "already_configured": "This account is already configured"
+      "already_configured": "This account is already configured",
+      "reauth_successful": "Reauthentication successful"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "GMG Cloud options",
+        "description": "Default power-on mode and optional redacted API capture for discovery",
+        "data": {
+          "preferred_mode": "Preferred power-on mode",
+          "capture_mode": "Enable capture mode (redacted JSONL under config/gmg_cloud_captures)"
+        }
+      }
+    }
+  },
+  "issues": {
+    "unknown_field": {
+      "title": "Unknown GMG cloud field: {field}",
+      "description": "The cloud API returned an unexpected {scope} field named `{field}`. It is exposed on the raw-state diagnostic sensor (and a disabled dynamic sensor when it is a state key). Capture a cook with capture mode enabled and share diagnostics if you want it mapped."
+    },
+    "unknown_enum": {
+      "title": "Unknown GMG {field} value: {value}",
+      "description": "The cloud API returned `{field}={value}`, which is not in the known enum table. The raw value is still shown on entities/attributes. Enable capture mode during a cook to help document it."
+    }
+  },
+  "entity": {
+    "select": {
+      "grill_mode": {
+        "name": "Grill mode",
+        "state": {
+          "grill": "Grill",
+          "smoke": "Smoke",
+          "pizza": "Pizza"
+        }
+      }
+    },
+    "number": {
+      "probe_1_target": {
+        "name": "Probe 1 target temp"
+      },
+      "probe_2_target": {
+        "name": "Probe 2 target temp"
+      }
+    },
+    "binary_sensor": {
+      "low_pellets": {
+        "name": "Low pellets"
+      },
+      "fan_problem": {
+        "name": "Fan problem"
+      },
+      "auger_problem": {
+        "name": "Auger problem"
+      },
+      "ignitor_problem": {
+        "name": "Ignitor problem"
+      },
+      "connectivity": {
+        "name": "Connectivity"
+      },
+      "probe_1_connected": {
+        "name": "Probe 1 connected"
+      },
+      "probe_2_connected": {
+        "name": "Probe 2 connected"
+      },
+      "probe_1_target_reached": {
+        "name": "Probe 1 target reached"
+      },
+      "probe_2_target_reached": {
+        "name": "Probe 2 target reached"
+      }
+    },
+    "sensor": {
+      "grill_temp": {
+        "name": "Grill temp"
+      },
+      "food_probe_1": {
+        "name": "Food probe 1"
+      },
+      "food_probe_2": {
+        "name": "Food probe 2"
+      },
+      "target_grill_temp": {
+        "name": "Target grill temp"
+      },
+      "target_probe_1_temp": {
+        "name": "Target probe 1 temp"
+      },
+      "target_probe_2_temp": {
+        "name": "Target probe 2 temp"
+      },
+      "status": {
+        "name": "Status",
+        "state": {
+          "off": "Off",
+          "grilling": "Grilling",
+          "fan_mode": "Fan mode",
+          "smoking": "Smoking",
+          "offline": "Offline",
+          "active": "Active",
+          "online": "Online"
+        }
+      },
+      "warning": {
+        "name": "Warning",
+        "state": {
+          "none": "None",
+          "fan_mode": "Fan mode",
+          "low_pellets": "Low pellets",
+          "ignitor_disconnect": "Ignitor disconnect",
+          "auger_disconnect": "Auger disconnect",
+          "fan_disconnect": "Fan disconnect"
+        }
+      },
+      "fire_state": {
+        "name": "Fire state",
+        "state": {
+          "default": "Default",
+          "off": "Off",
+          "startup": "Startup",
+          "running": "Running",
+          "cool_down": "Cool down",
+          "fail": "Fail",
+          "cold_smoke": "Cold smoke",
+          "cooldown": "Cooldown"
+        }
+      },
+      "cook_profile": {
+        "name": "Cook profile",
+        "state": {
+          "none": "None",
+          "active": "Active",
+          "paused": "Paused"
+        }
+      },
+      "cook_profile_id": {
+        "name": "Cook profile ID"
+      },
+      "cook_profile_step": {
+        "name": "Cook profile step"
+      },
+      "cook_profile_remaining": {
+        "name": "Cook profile remaining"
+      },
+      "firmware_version": {
+        "name": "Firmware version"
+      },
+      "last_updated": {
+        "name": "Last updated"
+      },
+      "probe_1_eta": {
+        "name": "Probe 1 ETA"
+      },
+      "probe_2_eta": {
+        "name": "Probe 2 ETA"
+      },
+      "raw_state": {
+        "name": "Raw cloud state"
+      }
+    }
+  },
+  "services": {
+    "set_grill_temperature": {
+      "name": "Set grill temperature",
+      "description": "Set the grill target temperature (150-550°F).",
+      "fields": {
+        "temperature": {
+          "name": "Temperature",
+          "description": "Target grill temperature in Fahrenheit."
+        }
+      }
+    },
+    "set_probe_target": {
+      "name": "Set probe target",
+      "description": "Set food probe 1 or 2 target temperature (100-250°F).",
+      "fields": {
+        "probe": {
+          "name": "Probe",
+          "description": "Probe number (1 or 2)."
+        },
+        "temperature": {
+          "name": "Temperature",
+          "description": "Target probe temperature in Fahrenheit."
+        }
+      }
+    },
+    "set_power_mode": {
+      "name": "Set power mode",
+      "description": "Power on in grill/smoke/pizza mode, or power off. Never interrupts cool-down.",
+      "fields": {
+        "mode": {
+          "name": "Mode",
+          "description": "grill, smoke, pizza, or off."
+        }
+      }
+    },
+    "refresh": {
+      "name": "Refresh",
+      "description": "Force an immediate cloud state refresh."
+    },
+    "export_capture": {
+      "name": "Export capture",
+      "description": "Copy the redacted capture JSONL to a timestamped snapshot under config/gmg_cloud_captures.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config entry ID",
+          "description": "Optional. Required only when multiple GMG Cloud entries are loaded."
+        }
+      }
     }
   }
 }
