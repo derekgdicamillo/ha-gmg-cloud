@@ -16,19 +16,14 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import GMGConfigEntry
-from .const import ETA_WINDOW
+from .const import ETA_RATE_FLOOR, ETA_WINDOW, WARNING_CODES
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
-from .util import linear_regression_rate
-
-WARNING_CODES = {
-    0: "none",
-    1: "fan_mode",
-    2: "low_pellets",
-    3: "ignitor_disconnect",
-    4: "auger_disconnect",
-    5: "fan_disconnect",
-}
+from .util import (
+    linear_regression_rate,
+    normalize_profile_remaining,
+    smooth_value,
+)
 
 GRILL_STATES = {
     0: "off",
@@ -96,6 +91,9 @@ async def async_setup_entry(
                 GMGWarningSensor(coordinator, grill),
                 GMGFireStateSensor(coordinator, grill),
                 GMGProfileSensor(coordinator, grill),
+                GMGProfileIdSensor(coordinator, grill),
+                GMGProfileStepSensor(coordinator, grill),
+                GMGProfileRemainingSensor(coordinator, grill),
                 GMGFirmwareSensor(coordinator, grill),
                 GMGLastUpdatedSensor(coordinator, grill),
                 GMGProbeETASensor(coordinator, grill, 1, "foodTemp", "setFoodTemp"),
@@ -304,17 +302,14 @@ class GMGProfileSensor(GMGBaseEntity, SensorEntity):
         """Return profile attributes."""
         state = self.grill_state
         if state:
-            remaining = state.get("profileRemainingTime", 0)
-            if remaining == 4294967295:
-                remaining_display = None
-            else:
-                remaining_display = remaining
             return {
                 "profile_id": state.get("curProfileId", 0),
                 "profile_step": state.get("curProfileStepId", 0),
                 "num_steps": state.get("numProfileSteps", 0),
                 "paused": bool(state.get("curProfilePaused", 0)),
-                "remaining_seconds": remaining_display,
+                "remaining_seconds": normalize_profile_remaining(
+                    state.get("profileRemainingTime")
+                ),
                 "end_mode": state.get("profileEndMode", 0),
             }
         return {}
@@ -330,6 +325,91 @@ class GMGProfileSensor(GMGBaseEntity, SensorEntity):
                 self._attr_native_value = "paused" if paused else "active"
             else:
                 self._attr_native_value = "none"
+        else:
+            self._attr_native_value = None
+        self.async_write_ha_state()
+
+
+class GMGProfileIdSensor(GMGBaseEntity, SensorEntity):
+    """Numeric cook profile id from the cloud state payload."""
+
+    _attr_translation_key = "cook_profile_id"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:identifier"
+
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the profile id sensor."""
+        super().__init__(coordinator, grill)
+        self._attr_unique_id = f"gmg_cloud_{self._grill_id}_profile_id"
+        self._attr_native_value = None
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
+        if state:
+            profile_id = state.get("curProfileId", 0)
+            self._attr_native_value = profile_id if profile_id else None
+        else:
+            self._attr_native_value = None
+        self.async_write_ha_state()
+
+
+class GMGProfileStepSensor(GMGBaseEntity, SensorEntity):
+    """Current cook profile step id."""
+
+    _attr_translation_key = "cook_profile_step"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:stairs"
+
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the profile step sensor."""
+        super().__init__(coordinator, grill)
+        self._attr_unique_id = f"gmg_cloud_{self._grill_id}_profile_step"
+        self._attr_native_value = None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return step count attribute."""
+        state = self.grill_state
+        if state:
+            return {"num_steps": state.get("numProfileSteps", 0)}
+        return {}
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
+        if state and state.get("curProfileId", 0):
+            self._attr_native_value = state.get("curProfileStepId", 0)
+        else:
+            self._attr_native_value = None
+        self.async_write_ha_state()
+
+
+class GMGProfileRemainingSensor(GMGBaseEntity, SensorEntity):
+    """Seconds remaining for the current profile step/profile."""
+
+    _attr_translation_key = "cook_profile_remaining"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:timer-outline"
+
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the profile remaining sensor."""
+        super().__init__(coordinator, grill)
+        self._attr_unique_id = f"gmg_cloud_{self._grill_id}_profile_remaining"
+        self._attr_native_value = None
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
+        if state and state.get("curProfileId", 0):
+            self._attr_native_value = normalize_profile_remaining(
+                state.get("profileRemainingTime")
+            )
         else:
             self._attr_native_value = None
         self.async_write_ha_state()
@@ -428,6 +508,7 @@ class GMGProbeETASensor(GMGBaseEntity, SensorEntity):
         self._attr_translation_key = f"probe_{probe_num}_eta"
         self._attr_native_value = None
         self._rate_per_minute: float | None = None
+        self._raw_eta: float | None = None
 
     @property
     def icon(self) -> str:
@@ -450,6 +531,9 @@ class GMGProbeETASensor(GMGBaseEntity, SensorEntity):
             if self._rate_per_minute is not None
             else None
         )
+        attrs["raw_eta_minutes"] = (
+            round(self._raw_eta, 1) if self._raw_eta is not None else None
+        )
         attrs["samples_collected"] = len(self._samples)
         if self._attr_native_value is not None and self._attr_native_value > 0:
             eta_time = datetime.now(timezone.utc) + timedelta(
@@ -466,12 +550,18 @@ class GMGProbeETASensor(GMGBaseEntity, SensorEntity):
         while self._samples and self._samples[0][0] < cutoff:
             self._samples.popleft()
 
+    def _reset_estimate(self) -> None:
+        """Clear smoothed ETA state."""
+        self._attr_native_value = None
+        self._rate_per_minute = None
+        self._raw_eta = None
+
     @callback
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         state = self.grill_state
         if not state:
-            self._attr_native_value = None
+            self._reset_estimate()
             self.async_write_ha_state()
             return
 
@@ -484,29 +574,41 @@ class GMGProbeETASensor(GMGBaseEntity, SensorEntity):
             self._prune_samples(now)
 
         if not target_temp or target_temp <= 0:
-            self._attr_native_value = None
-            self._rate_per_minute = None
+            self._reset_estimate()
             self.async_write_ha_state()
             return
 
         if current_temp is not None and current_temp >= target_temp:
             self._attr_native_value = 0
             self._rate_per_minute = None
+            self._raw_eta = 0
             self.async_write_ha_state()
             return
 
         rate = linear_regression_rate(self._samples)
+        if rate is not None:
+            rate = smooth_value(self._rate_per_minute, rate)
         self._rate_per_minute = rate
 
-        if rate is None or rate <= 0.05:
-            self._attr_native_value = None
+        if rate is None or rate <= ETA_RATE_FLOOR:
+            # Keep the last smoothed ETA briefly when rate dips, but clear if none.
+            if self._attr_native_value is None:
+                self._raw_eta = None
             self.async_write_ha_state()
             return
 
         remaining = (target_temp - current_temp) / rate
         if remaining > self._MAX_ETA_MINUTES:
-            self._attr_native_value = None
+            self._reset_estimate()
         else:
-            self._attr_native_value = round(remaining, 1)
+            self._raw_eta = remaining
+            previous = (
+                float(self._attr_native_value)
+                if self._attr_native_value not in (None, 0)
+                else None
+            )
+            smoothed = smooth_value(previous, remaining)
+            self._attr_native_value = round(max(0.0, smoothed), 1)
 
         self.async_write_ha_state()
+

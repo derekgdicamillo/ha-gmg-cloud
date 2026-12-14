@@ -43,12 +43,40 @@ GRILL_MODES = (GRILL_MODE_GRILL, GRILL_MODE_SMOKE, GRILL_MODE_PIZZA)
 # Temperature limits (Fahrenheit)
 MIN_TEMP_F = 150
 MAX_TEMP_F = 550
+MIN_PROBE_TEMP_F = 100
+MAX_PROBE_TEMP_F = 250
 MIN_TEMP_C = 65
 MAX_TEMP_C = 288
 
-# Probe ETA regression window
+# Probe ETA
 ETA_WINDOW = timedelta(minutes=15)
 ETA_MIN_SAMPLES = 3
+ETA_SMOOTH_ALPHA = 0.35  # EMA weight for new ETA estimates
+ETA_RATE_FLOOR = 0.05  # °F/minute; below this treat as stalled
+
+# Warning codes from GMG Prime app decompilation (warningItemBuilder)
+WARNING_NONE = 0
+WARNING_FAN_MODE = 1
+WARNING_LOW_PELLETS = 2
+WARNING_IGNITOR_DISCONNECT = 3
+WARNING_AUGER_DISCONNECT = 4
+WARNING_FAN_DISCONNECT = 5
+
+WARNING_CODES = {
+    WARNING_NONE: "none",
+    WARNING_FAN_MODE: "fan_mode",
+    WARNING_LOW_PELLETS: "low_pellets",
+    WARNING_IGNITOR_DISCONNECT: "ignitor_disconnect",
+    WARNING_AUGER_DISCONNECT: "auger_disconnect",
+    WARNING_FAN_DISCONNECT: "fan_disconnect",
+}
+
+# Home Assistant bus events
+EVENT_PROBE_TARGET_REACHED = f"{DOMAIN}_probe_target_reached"
+EVENT_LOW_PELLETS = f"{DOMAIN}_low_pellets"
 
 # Manufacturer
 MANUFACTURER = "Green Mountain Grills"
+
+# Sentinel used by GMG for "no profile remaining / infinite"
+PROFILE_REMAINING_NONE = 4294967295

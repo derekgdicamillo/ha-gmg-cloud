@@ -8,6 +8,15 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that monit
 
 This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.com/c0ryd/ha-gmg-cloud), focused on reliability for long cooks on Home Assistant Container (tested target: **2026.12.x**).
 
+## What’s new in 2.1.0
+
+- Domain services: set grill temp, set probe targets, set power mode (grill/smoke/pizza/off), refresh
+- Probe **target reached** binary sensors + `gmg_cloud_probe_target_reached` event
+- `gmg_cloud_low_pellets` event when warning code 2 asserts
+- Dedicated cook profile sensors: status, profile ID, step, remaining time (read-only from cloud state)
+- Smoothed probe ETA (EMA over the ~15 minute regression window)
+- Sample dashboard card + example automations below
+
 ## What’s new in 2.0.0
 
 - Automatic setup retry when the cloud/internet is down; reauth flow for bad credentials
@@ -23,11 +32,12 @@ This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.co
 ## Features
 
 - Grill temperature monitoring (current and target)
-- Food probe temperatures and target controls
-- Grill status, fire state, warnings, cook profile
+- Food probe temperatures, targets, connected + target-reached sensors
+- Grill status, fire state, warnings, cook profile monitoring
 - Climate entity for temp setpoints and power on/off
 - Preferred grill mode selection (grill / smoke / pizza)
 - Low pellets and component problem binary sensors
+- Services for automations (temperature, probes, power mode)
 
 ## Prerequisites
 
@@ -76,9 +86,9 @@ YAML configuration with a password is **not** supported.
 |--------|-------------|
 | Grill temp / Food probes / Targets | Temperature readings |
 | Status | off, grilling, smoking, fan_mode, offline |
-| Warning / Fire state / Cook profile | Operational detail |
-| Probe ETA | Estimate based on ~15 minutes of samples |
-| Firmware / Last updated | Diagnostic |
+| Warning / Fire state | Operational detail |
+| Cook profile / ID / Step / Remaining | Profile monitoring from cloud state |
+| Probe ETA | Smoothed estimate using ~15 minutes of samples |
 
 ### Number / Select
 
@@ -91,10 +101,104 @@ YAML configuration with a password is **not** supported.
 
 | Entity | Description |
 |--------|-------------|
-| Low pellets | warningCode == low pellets |
-| Fan / Auger / Ignitor problem | Component disconnect warnings |
+| Low pellets | `warningCode == 2` |
+| Fan / Auger / Ignitor problem | Component disconnect warnings (`5` / `4` / `3`) |
 | Connectivity | Grill reachable via cloud state endpoint |
-| Probe 1/2 connected | Heuristic from reported probe temp (> 0) |
+| Probe 1/2 connected | Heuristic from reported probe temp (`> 0`) |
+| Probe 1/2 target reached | Current ≥ target when a target is set |
+
+## Services
+
+Target a GMG device from Developer Tools → Services or automations:
+
+| Service | Purpose |
+|---------|---------|
+| `gmg_cloud.set_grill_temperature` | `UT{NNN}!` (150–550°F) |
+| `gmg_cloud.set_probe_target` | `UF…!` / `Uf…!` for probe 1/2 |
+| `gmg_cloud.set_power_mode` | `UK001!` / `UK002!` / `UK003!` / `UN!` (refuses cool-down fights) |
+| `gmg_cloud.refresh` | Force an immediate poll |
+
+## Events
+
+| Event | When |
+|-------|------|
+| `gmg_cloud_probe_target_reached` | Probe target-reached binary sensor turns on |
+| `gmg_cloud_low_pellets` | Low pellets binary sensor turns on |
+
+Event data includes `grill_id`, `grill_name`, and probe/warning details.
+
+## Warning codes (pellets)
+
+From GMG Prime app decompilation. Continuous hopper percentage is **not** exposed by the cloud state API used here.
+
+| Code | Meaning |
+|------|---------|
+| 0 | none |
+| 1 | fan_mode |
+| 2 | low_pellets |
+| 3 | ignitor_disconnect |
+| 4 | auger_disconnect |
+| 5 | fan_disconnect |
+
+## Sample dashboard card
+
+Replace entity IDs with yours (Settings → Devices → your grill):
+
+```yaml
+type: entities
+title: GMG Peak
+entities:
+  - entity: climate.peak
+  - entity: sensor.peak_grill_temp
+  - entity: sensor.peak_food_probe_1
+  - entity: sensor.peak_probe_1_eta
+  - entity: binary_sensor.peak_probe_1_target_reached
+  - entity: binary_sensor.peak_low_pellets
+  - entity: binary_sensor.peak_connectivity
+  - entity: sensor.peak_cook_profile
+  - entity: sensor.peak_cook_profile_remaining
+  - entity: select.peak_grill_mode
+```
+
+## Example automations
+
+```yaml
+automation:
+  - alias: GMG probe done notification
+    trigger:
+      - platform: event
+        event_type: gmg_cloud_probe_target_reached
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: Probe target reached
+          message: >-
+            {{ trigger.event.data.grill_name }} probe
+            {{ trigger.event.data.probe }} hit
+            {{ trigger.event.data.target_temp }}°F
+
+  - alias: GMG grill offline alert
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.peak_connectivity
+        to: "off"
+        for: "00:05:00"
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: Grill offline
+          message: Peak has been unreachable via GMG cloud for 5 minutes.
+
+  - alias: GMG low pellets alert
+    trigger:
+      - platform: event
+        event_type: gmg_cloud_low_pellets
+    action:
+      - service: notify.mobile_app_your_phone
+        data:
+          title: Low pellets
+          message: "{{ trigger.event.data.grill_name }} reports low pellets."
+```
 
 ## Temperature units
 
@@ -110,7 +214,12 @@ Authenticates with AWS Cognito (same as GMG Prime) and polls:
 
 Polling is adaptive: about **12 seconds** while any grill is on, **60 seconds** when idle, and a short **5-second** burst after commands.
 
-A TCP real-time endpoint (`remote.gmgserver.net:8061`) exists in GMG’s ecosystem but is **not** used here — it was not verified against a live grill.
+## Intentionally not implemented (yet)
+
+- **Cook profile start/pause/resume/stop** — cloud state fields are monitored, but command payloads to start/control profiles are not verified
+- **Grill timers** — not present in the known state payload / command set used here
+- **Realtime TCP** (`remote.gmgserver.net:8061`) — left unused; polling remains the reliable path
+- **Pellet fill percentage** — only the low-pellets warning code is available from cloud state
 
 ## Limitations
 

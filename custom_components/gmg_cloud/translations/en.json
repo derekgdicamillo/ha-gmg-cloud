@@ -79,6 +79,12 @@
       },
       "probe_2_connected": {
         "name": "Probe 2 connected"
+      },
+      "probe_1_target_reached": {
+        "name": "Probe 1 target reached"
+      },
+      "probe_2_target_reached": {
+        "name": "Probe 2 target reached"
       }
     },
     "sensor": {
@@ -144,6 +150,15 @@
           "paused": "Paused"
         }
       },
+      "cook_profile_id": {
+        "name": "Cook profile ID"
+      },
+      "cook_profile_step": {
+        "name": "Cook profile step"
+      },
+      "cook_profile_remaining": {
+        "name": "Cook profile remaining"
+      },
       "firmware_version": {
         "name": "Firmware version"
       },
@@ -156,6 +171,46 @@
       "probe_2_eta": {
         "name": "Probe 2 ETA"
       }
+    }
+  },
+  "services": {
+    "set_grill_temperature": {
+      "name": "Set grill temperature",
+      "description": "Set the grill target temperature (150-550°F).",
+      "fields": {
+        "temperature": {
+          "name": "Temperature",
+          "description": "Target grill temperature in Fahrenheit."
+        }
+      }
+    },
+    "set_probe_target": {
+      "name": "Set probe target",
+      "description": "Set food probe 1 or 2 target temperature (100-250°F).",
+      "fields": {
+        "probe": {
+          "name": "Probe",
+          "description": "Probe number (1 or 2)."
+        },
+        "temperature": {
+          "name": "Temperature",
+          "description": "Target probe temperature in Fahrenheit."
+        }
+      }
+    },
+    "set_power_mode": {
+      "name": "Set power mode",
+      "description": "Power on in grill/smoke/pizza mode, or power off. Never interrupts cool-down.",
+      "fields": {
+        "mode": {
+          "name": "Mode",
+          "description": "grill, smoke, pizza, or off."
+        }
+      }
+    },
+    "refresh": {
+      "name": "Refresh",
+      "description": "Force an immediate cloud state refresh."
     }
   }
 }

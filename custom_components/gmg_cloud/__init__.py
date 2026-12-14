@@ -120,6 +120,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: GMGConfigEntry) -> bool:
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    from .services import async_register_services
+
+    async_register_services(hass)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     return True
 

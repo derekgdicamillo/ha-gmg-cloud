@@ -10,14 +10,17 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import GMGConfigEntry
+from .const import (
+    EVENT_LOW_PELLETS,
+    EVENT_PROBE_TARGET_REACHED,
+    WARNING_AUGER_DISCONNECT,
+    WARNING_FAN_DISCONNECT,
+    WARNING_IGNITOR_DISCONNECT,
+    WARNING_LOW_PELLETS,
+)
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
-
-# warningCode from app decompilation
-WARNING_LOW_PELLETS = 2
-WARNING_IGNITOR_DISCONNECT = 3
-WARNING_AUGER_DISCONNECT = 4
-WARNING_FAN_DISCONNECT = 5
+from .util import probe_target_reached
 
 
 async def async_setup_entry(
@@ -39,6 +42,7 @@ async def async_setup_entry(
                 device_class=BinarySensorDeviceClass.PROBLEM,
                 icon_on="mdi:fire-alert",
                 icon_off="mdi:fire",
+                event_type=EVENT_LOW_PELLETS,
             )
         )
         entities.append(
@@ -84,6 +88,24 @@ async def async_setup_entry(
         entities.append(
             GMGProbeConnectedSensor(data.coordinator, grill, probe=2, field="foodTemp2")
         )
+        entities.append(
+            GMGProbeTargetReachedSensor(
+                data.coordinator,
+                grill,
+                probe=1,
+                temp_field="foodTemp",
+                target_field="setFoodTemp",
+            )
+        )
+        entities.append(
+            GMGProbeTargetReachedSensor(
+                data.coordinator,
+                grill,
+                probe=2,
+                temp_field="foodTemp2",
+                target_field="setFoodTemp2",
+            )
+        )
     async_add_entities(entities)
 
 
@@ -101,12 +123,14 @@ class GMGWarningBinarySensor(GMGBaseEntity, BinarySensorEntity):
         device_class: BinarySensorDeviceClass,
         icon_on: str,
         icon_off: str,
+        event_type: str | None = None,
     ) -> None:
         """Initialize the binary sensor."""
         super().__init__(coordinator, grill)
         self._warning_code = warning_code
         self._icon_on = icon_on
         self._icon_off = icon_off
+        self._event_type = event_type
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_{key}"
         self._attr_translation_key = translation_key
         self._attr_device_class = device_class
@@ -121,10 +145,21 @@ class GMGWarningBinarySensor(GMGBaseEntity, BinarySensorEntity):
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         state = self.grill_state
+        previous = bool(self._attr_is_on)
         if state:
             self._attr_is_on = state.get("warningCode", 0) == self._warning_code
         else:
             self._attr_is_on = False
+
+        if self._event_type and self._attr_is_on and not previous:
+            self.hass.bus.async_fire(
+                self._event_type,
+                {
+                    "grill_id": self._grill_id,
+                    "grill_name": self._grill.get("grillName"),
+                    "warning_code": self._warning_code,
+                },
+            )
         self.async_write_ha_state()
 
 
@@ -187,4 +222,53 @@ class GMGProbeConnectedSensor(GMGBaseEntity, BinarySensorEntity):
             self._attr_is_on = value is not None and value > 0
         else:
             self._attr_is_on = False
+        self.async_write_ha_state()
+
+
+class GMGProbeTargetReachedSensor(GMGBaseEntity, BinarySensorEntity):
+    """Binary sensor that turns on when a probe reaches its target temperature."""
+
+    def __init__(
+        self,
+        coordinator: GMGCloudCoordinator,
+        grill: dict,
+        *,
+        probe: int,
+        temp_field: str,
+        target_field: str,
+    ) -> None:
+        """Initialize the probe target reached sensor."""
+        super().__init__(coordinator, grill)
+        self._probe = probe
+        self._temp_field = temp_field
+        self._target_field = target_field
+        self._attr_unique_id = f"gmg_cloud_{self._grill_id}_probe{probe}_target_reached"
+        self._attr_translation_key = f"probe_{probe}_target_reached"
+        self._attr_icon = "mdi:target"
+        self._attr_is_on = False
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
+        previous = bool(self._attr_is_on)
+        if state:
+            current = state.get(self._temp_field)
+            target = state.get(self._target_field)
+            self._attr_is_on = probe_target_reached(current, target)
+        else:
+            current = target = None
+            self._attr_is_on = False
+
+        if self._attr_is_on and not previous:
+            self.hass.bus.async_fire(
+                EVENT_PROBE_TARGET_REACHED,
+                {
+                    "grill_id": self._grill_id,
+                    "grill_name": self._grill.get("grillName"),
+                    "probe": self._probe,
+                    "current_temp": current,
+                    "target_temp": target,
+                },
+            )
         self.async_write_ha_state()
