@@ -1,11 +1,13 @@
 {
   "domain": "gmg_cloud",
   "name": "Green Mountain Grill Cloud",
-  "version": "1.6.0",
-  "documentation": "https://github.com/c0ryd/ha-gmg-cloud",
-  "codeowners": ["@c0ryd"],
-  "requirements": ["pycognito>=2024.5.1", "aiohttp>=3.8.0"],
-  "dependencies": [],
+  "codeowners": ["@derekgdicamillo"],
+  "config_flow": true,
+  "documentation": "https://github.com/derekgdicamillo/ha-gmg-cloud",
+  "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "config_flow": true
+  "issue_tracker": "https://github.com/derekgdicamillo/ha-gmg-cloud/issues",
+  "loggers": ["custom_components.gmg_cloud", "pycognito"],
+  "requirements": ["pycognito>=2024.5.1"],
+  "version": "2.0.0"
 }

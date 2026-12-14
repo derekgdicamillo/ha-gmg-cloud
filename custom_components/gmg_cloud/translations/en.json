@@ -8,15 +8,154 @@
           "email": "Email",
           "password": "Password"
         }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate GMG Cloud",
+        "description": "Enter the password for {email}",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
       "invalid_auth": "Invalid email or password",
+      "cannot_connect": "Unable to connect to the GMG cloud API",
       "no_grills": "No grills found on this account",
       "unknown": "Unexpected error occurred"
     },
     "abort": {
-      "already_configured": "This account is already configured"
+      "already_configured": "This account is already configured",
+      "reauth_successful": "Reauthentication successful"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "GMG Cloud options",
+        "description": "Default power-on mode used when turning the grill on from Home Assistant",
+        "data": {
+          "preferred_mode": "Preferred power-on mode"
+        }
+      }
+    }
+  },
+  "entity": {
+    "select": {
+      "grill_mode": {
+        "name": "Grill mode",
+        "state": {
+          "grill": "Grill",
+          "smoke": "Smoke",
+          "pizza": "Pizza"
+        }
+      }
+    },
+    "number": {
+      "probe_1_target": {
+        "name": "Probe 1 target temp"
+      },
+      "probe_2_target": {
+        "name": "Probe 2 target temp"
+      }
+    },
+    "binary_sensor": {
+      "low_pellets": {
+        "name": "Low pellets"
+      },
+      "fan_problem": {
+        "name": "Fan problem"
+      },
+      "auger_problem": {
+        "name": "Auger problem"
+      },
+      "ignitor_problem": {
+        "name": "Ignitor problem"
+      },
+      "connectivity": {
+        "name": "Connectivity"
+      },
+      "probe_1_connected": {
+        "name": "Probe 1 connected"
+      },
+      "probe_2_connected": {
+        "name": "Probe 2 connected"
+      }
+    },
+    "sensor": {
+      "grill_temp": {
+        "name": "Grill temp"
+      },
+      "food_probe_1": {
+        "name": "Food probe 1"
+      },
+      "food_probe_2": {
+        "name": "Food probe 2"
+      },
+      "target_grill_temp": {
+        "name": "Target grill temp"
+      },
+      "target_probe_1_temp": {
+        "name": "Target probe 1 temp"
+      },
+      "target_probe_2_temp": {
+        "name": "Target probe 2 temp"
+      },
+      "status": {
+        "name": "Status",
+        "state": {
+          "off": "Off",
+          "grilling": "Grilling",
+          "fan_mode": "Fan mode",
+          "smoking": "Smoking",
+          "offline": "Offline",
+          "active": "Active",
+          "online": "Online"
+        }
+      },
+      "warning": {
+        "name": "Warning",
+        "state": {
+          "none": "None",
+          "fan_mode": "Fan mode",
+          "low_pellets": "Low pellets",
+          "ignitor_disconnect": "Ignitor disconnect",
+          "auger_disconnect": "Auger disconnect",
+          "fan_disconnect": "Fan disconnect"
+        }
+      },
+      "fire_state": {
+        "name": "Fire state",
+        "state": {
+          "default": "Default",
+          "off": "Off",
+          "startup": "Startup",
+          "running": "Running",
+          "cool_down": "Cool down",
+          "fail": "Fail",
+          "cold_smoke": "Cold smoke",
+          "cooldown": "Cooldown"
+        }
+      },
+      "cook_profile": {
+        "name": "Cook profile",
+        "state": {
+          "none": "None",
+          "active": "Active",
+          "paused": "Paused"
+        }
+      },
+      "firmware_version": {
+        "name": "Firmware version"
+      },
+      "last_updated": {
+        "name": "Last updated"
+      },
+      "probe_1_eta": {
+        "name": "Probe 1 ETA"
+      },
+      "probe_2_eta": {
+        "name": "Probe 2 ETA"
+      }
     }
   }
 }

@@ -1,9 +1,9 @@
 """Sensor platform for GMG Cloud integration."""
 from __future__ import annotations
 
-import logging
 import time
 from collections import deque
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -11,21 +11,16 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.helpers.entity import EntityCategory
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature, UnitOfTime
+from homeassistant.const import EntityCategory, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import (
-    CoordinatorEntity,
-    DataUpdateCoordinator,
-)
 
-from .const import DOMAIN
+from . import GMGConfigEntry
+from .const import ETA_WINDOW
+from .coordinator import GMGCloudCoordinator
+from .entity import GMGBaseEntity
+from .util import linear_regression_rate
 
-_LOGGER = logging.getLogger(__name__)
-
-# Warning codes from app decompilation (warningItemBuilder)
 WARNING_CODES = {
     0: "none",
     1: "fan_mode",
@@ -35,7 +30,6 @@ WARNING_CODES = {
     5: "fan_disconnect",
 }
 
-# grillState enum from app decompilation
 GRILL_STATES = {
     0: "off",
     1: "grilling",
@@ -43,8 +37,6 @@ GRILL_STATES = {
     3: "smoking",
 }
 
-# fireState enum from community reverse engineering
-# Source: github.com/brandenc40/green-mountain-grill
 FIRE_STATES = {
     0: "default",
     1: "off",
@@ -57,104 +49,92 @@ FIRE_STATES = {
 }
 
 
-def _device_info(grill: dict, grill_id: str, grill_name: str) -> dict[str, Any]:
-    """Return shared device info for all sensors."""
-    return {
-        "identifiers": {(DOMAIN, grill_id)},
-        "name": grill_name,
-        "manufacturer": "Green Mountain Grills",
-        "model": grill.get("bleName", "GMG Grill"),
-    }
-
-
-def _get_state(coordinator: DataUpdateCoordinator, grill_id: str) -> dict | None:
-    """Get the grill state dict from coordinator data."""
-    if coordinator.data:
-        grill_data = coordinator.data.get("grills", {}).get(grill_id)
-        if grill_data:
-            return grill_data.get("state")
-    return None
-
-
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: GMGConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up GMG sensor entities."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    coordinator = data["coordinator"]
-    grills = data["grills"]
+    data = entry.runtime_data
+    coordinator = data.coordinator
+    entities: list[SensorEntity] = []
 
-    entities = []
-    for grill in grills:
-        grill_id = grill.get("grillId", "unknown")
-
-        # Temperature sensors
-        entities.append(GMGProbeSensor(coordinator, grill, "grill_temp", "Grill Temp", "grillTemp"))
-        entities.append(GMGProbeSensor(coordinator, grill, "probe1", "Food Probe 1", "foodTemp"))
-        entities.append(GMGProbeSensor(coordinator, grill, "probe2", "Food Probe 2", "foodTemp2"))
-        entities.append(GMGProbeSensor(coordinator, grill, "target_grill", "Target Grill Temp", "setGrillTemp"))
-        entities.append(GMGProbeSensor(coordinator, grill, "target_probe1", "Target Probe 1 Temp", "setFoodTemp"))
-        entities.append(GMGProbeSensor(coordinator, grill, "target_probe2", "Target Probe 2 Temp", "setFoodTemp2"))
-
-        # Status sensors
-        entities.append(GMGStatusSensor(coordinator, grill))
-        entities.append(GMGWarningSensor(coordinator, grill))
-        entities.append(GMGFireStateSensor(coordinator, grill))
-        entities.append(GMGProfileSensor(coordinator, grill))
-        entities.append(GMGFirmwareSensor(coordinator, grill))
-        entities.append(GMGLastUpdatedSensor(coordinator, grill))
-
-        # ETA sensors (estimate time for probes to reach target temp)
-        entities.append(GMGProbeETASensor(coordinator, grill, 1, "foodTemp", "setFoodTemp"))
-        entities.append(GMGProbeETASensor(coordinator, grill, 2, "foodTemp2", "setFoodTemp2"))
+    for grill in data.grills:
+        entities.extend(
+            [
+                GMGProbeSensor(
+                    coordinator, grill, "grill_temp", "grill_temp", "grillTemp"
+                ),
+                GMGProbeSensor(
+                    coordinator, grill, "probe1", "food_probe_1", "foodTemp"
+                ),
+                GMGProbeSensor(
+                    coordinator, grill, "probe2", "food_probe_2", "foodTemp2"
+                ),
+                GMGProbeSensor(
+                    coordinator,
+                    grill,
+                    "target_grill",
+                    "target_grill_temp",
+                    "setGrillTemp",
+                ),
+                GMGProbeSensor(
+                    coordinator,
+                    grill,
+                    "target_probe1",
+                    "target_probe_1_temp",
+                    "setFoodTemp",
+                ),
+                GMGProbeSensor(
+                    coordinator,
+                    grill,
+                    "target_probe2",
+                    "target_probe_2_temp",
+                    "setFoodTemp2",
+                ),
+                GMGStatusSensor(coordinator, grill),
+                GMGWarningSensor(coordinator, grill),
+                GMGFireStateSensor(coordinator, grill),
+                GMGProfileSensor(coordinator, grill),
+                GMGFirmwareSensor(coordinator, grill),
+                GMGLastUpdatedSensor(coordinator, grill),
+                GMGProbeETASensor(coordinator, grill, 1, "foodTemp", "setFoodTemp"),
+                GMGProbeETASensor(coordinator, grill, 2, "foodTemp2", "setFoodTemp2"),
+            ]
+        )
 
     async_add_entities(entities)
 
 
-class GMGProbeSensor(CoordinatorEntity, SensorEntity):
-    """GMG temperature sensor -- used for grill temp, probe temps, and target temps."""
+class GMGProbeSensor(GMGBaseEntity, SensorEntity):
+    """GMG temperature sensor for grill/probe/target temps."""
 
-    _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
 
     def __init__(
         self,
-        coordinator: DataUpdateCoordinator,
+        coordinator: GMGCloudCoordinator,
         grill: dict,
         key: str,
-        name: str,
+        translation_key: str,
         api_field: str,
     ) -> None:
         """Initialize the sensor."""
-        super().__init__(coordinator)
-        self._grill = grill
-        self._grill_id = grill.get("grillId", "unknown")
-        self._grill_name = grill.get("grillName", "GMG Grill")
+        super().__init__(coordinator, grill)
         self._api_field = api_field
-
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_{key}"
-        self._attr_name = name
+        self._attr_translation_key = translation_key
         self._attr_native_value = None
-
-    @property
-    def available(self) -> bool:
-        return True
-
-    @property
-    def device_info(self) -> dict[str, Any]:
-        return _device_info(self._grill, self._grill_id, self._grill_name)
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        state = _get_state(self.coordinator, self._grill_id)
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
         if state:
             val = state.get(self._api_field)
-            # Target temps of 0 mean "not set" -- show as None
-            if self._api_field.startswith("set") and val == 0:
+            if self._api_field.startswith("set") and (val is None or val == 0):
                 self._attr_native_value = None
             else:
                 self._attr_native_value = val
@@ -163,159 +143,125 @@ class GMGProbeSensor(CoordinatorEntity, SensorEntity):
         self.async_write_ha_state()
 
 
-class GMGStatusSensor(CoordinatorEntity, SensorEntity):
-    """GMG grill connection/operating status sensor."""
+class GMGStatusSensor(GMGBaseEntity, SensorEntity):
+    """GMG grill operating status sensor."""
 
-    _attr_has_entity_name = True
+    _attr_translation_key = "status"
 
-    def __init__(self, coordinator: DataUpdateCoordinator, grill: dict) -> None:
-        super().__init__(coordinator)
-        self._grill = grill
-        self._grill_id = grill.get("grillId", "unknown")
-        self._grill_name = grill.get("grillName", "GMG Grill")
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the status sensor."""
+        super().__init__(coordinator, grill)
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_status"
-        self._attr_name = "Status"
         self._attr_native_value = "offline"
 
     @property
     def available(self) -> bool:
-        return True
-
-    @property
-    def device_info(self) -> dict[str, Any]:
-        return _device_info(self._grill, self._grill_id, self._grill_name)
+        """Status remains available so offline can be reported."""
+        return self.coordinator.last_update_success
 
     @property
     def icon(self) -> str:
+        """Return icon for current status."""
         val = self._attr_native_value
         if val in ("grilling", "smoking"):
             return "mdi:fire"
-        elif val == "fan_mode":
+        if val == "fan_mode":
             return "mdi:fan"
-        elif val == "online":
+        if val == "online":
             return "mdi:grill"
         return "mdi:grill-outline"
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        if self.coordinator.data:
-            grill_data = self.coordinator.data.get("grills", {}).get(self._grill_id)
-            if grill_data and grill_data.get("online"):
-                state = grill_data.get("state", {})
-                grill_state = state.get("grillState", 0)
-                self._attr_native_value = GRILL_STATES.get(grill_state, "active")
-            else:
-                self._attr_native_value = "offline"
+        """Handle updated data from the coordinator."""
+        data = self._grill_data
+        if data and data.get("online"):
+            state = data.get("state") or {}
+            grill_state = state.get("grillState", 0)
+            self._attr_native_value = GRILL_STATES.get(grill_state, "active")
+        else:
+            self._attr_native_value = "offline"
         self.async_write_ha_state()
 
 
-class GMGWarningSensor(CoordinatorEntity, SensorEntity):
-    """GMG active warning sensor.
+class GMGWarningSensor(GMGBaseEntity, SensorEntity):
+    """GMG active warning sensor."""
 
-    Warning codes from app decompilation:
-    0=none, 1=fan_mode, 2=low_pellets, 3=ignitor_disconnect,
-    4=auger_disconnect, 5=fan_disconnect.
-    """
+    _attr_translation_key = "warning"
 
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator: DataUpdateCoordinator, grill: dict) -> None:
-        super().__init__(coordinator)
-        self._grill = grill
-        self._grill_id = grill.get("grillId", "unknown")
-        self._grill_name = grill.get("grillName", "GMG Grill")
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the warning sensor."""
+        super().__init__(coordinator, grill)
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_warning"
-        self._attr_name = "Warning"
         self._attr_native_value = "none"
 
     @property
-    def available(self) -> bool:
-        return True
-
-    @property
-    def device_info(self) -> dict[str, Any]:
-        return _device_info(self._grill, self._grill_id, self._grill_name)
-
-    @property
     def icon(self) -> str:
+        """Return icon for warning state."""
         val = self._attr_native_value
         if val == "none":
             return "mdi:check-circle-outline"
-        elif val == "low_pellets":
+        if val == "low_pellets":
             return "mdi:fire-alert"
-        elif val in ("fan_mode", "fan_disconnect"):
+        if val in ("fan_mode", "fan_disconnect"):
             return "mdi:fan-alert"
-        elif val == "ignitor_disconnect":
+        if val == "ignitor_disconnect":
             return "mdi:fire-off"
-        elif val == "auger_disconnect":
+        if val == "auger_disconnect":
             return "mdi:cog-off"
         return "mdi:alert-circle"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        state = _get_state(self.coordinator, self._grill_id)
+        """Return warning code attribute."""
+        state = self.grill_state
         if state:
             return {"warning_code": state.get("warningCode", 0)}
         return {}
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        state = _get_state(self.coordinator, self._grill_id)
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
         if state:
             code = state.get("warningCode", 0)
             self._attr_native_value = WARNING_CODES.get(code, f"unknown_{code}")
         else:
-            self._attr_native_value = "none"
+            self._attr_native_value = None
         self.async_write_ha_state()
 
 
-class GMGFireStateSensor(CoordinatorEntity, SensorEntity):
-    """GMG fire/ignitor state sensor.
+class GMGFireStateSensor(GMGBaseEntity, SensorEntity):
+    """GMG fire/ignitor state sensor."""
 
-    Fire state enum (from community reverse engineering):
-    0=default, 1=off, 2=startup (igniting), 3=running,
-    4=cool_down, 5=fail, 198=cold_smoke.
-    """
+    _attr_translation_key = "fire_state"
 
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator: DataUpdateCoordinator, grill: dict) -> None:
-        super().__init__(coordinator)
-        self._grill = grill
-        self._grill_id = grill.get("grillId", "unknown")
-        self._grill_name = grill.get("grillName", "GMG Grill")
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the fire state sensor."""
+        super().__init__(coordinator, grill)
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_fire_state"
-        self._attr_name = "Fire State"
         self._attr_native_value = None
 
     @property
-    def available(self) -> bool:
-        return True
-
-    @property
-    def device_info(self) -> dict[str, Any]:
-        return _device_info(self._grill, self._grill_id, self._grill_name)
-
-    @property
     def icon(self) -> str:
+        """Return icon for fire state."""
         val = self._attr_native_value
         if val == "running":
             return "mdi:fire"
-        elif val == "startup":
+        if val == "startup":
             return "mdi:fire-alert"
-        elif val == "cool_down":
+        if val in ("cool_down", "cooldown"):
             return "mdi:fan"
-        elif val == "cold_smoke":
+        if val == "cold_smoke":
             return "mdi:smoke"
-        elif val == "fail":
+        if val == "fail":
             return "mdi:alert-circle"
-        elif val in ("off", "default"):
-            return "mdi:fire-off"
         return "mdi:fire-off"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        state = _get_state(self.coordinator, self._grill_id)
+        """Return raw fire state attributes."""
+        state = self.grill_state
         if state:
             return {
                 "fire_state_code": state.get("fireState", 0),
@@ -325,7 +271,8 @@ class GMGFireStateSensor(CoordinatorEntity, SensorEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        state = _get_state(self.coordinator, self._grill_id)
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
         if state:
             code = state.get("fireState", 0)
             self._attr_native_value = FIRE_STATES.get(code, f"unknown_{code}")
@@ -334,40 +281,30 @@ class GMGFireStateSensor(CoordinatorEntity, SensorEntity):
         self.async_write_ha_state()
 
 
-class GMGProfileSensor(CoordinatorEntity, SensorEntity):
+class GMGProfileSensor(GMGBaseEntity, SensorEntity):
     """GMG cook profile status sensor."""
 
-    _attr_has_entity_name = True
+    _attr_translation_key = "cook_profile"
 
-    def __init__(self, coordinator: DataUpdateCoordinator, grill: dict) -> None:
-        super().__init__(coordinator)
-        self._grill = grill
-        self._grill_id = grill.get("grillId", "unknown")
-        self._grill_name = grill.get("grillName", "GMG Grill")
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the profile sensor."""
+        super().__init__(coordinator, grill)
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_profile"
-        self._attr_name = "Cook Profile"
         self._attr_native_value = "none"
 
     @property
-    def available(self) -> bool:
-        return True
-
-    @property
-    def device_info(self) -> dict[str, Any]:
-        return _device_info(self._grill, self._grill_id, self._grill_name)
-
-    @property
     def icon(self) -> str:
+        """Return icon for profile status."""
         if self._attr_native_value != "none":
             return "mdi:playlist-play"
         return "mdi:playlist-remove"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        state = _get_state(self.coordinator, self._grill_id)
+        """Return profile attributes."""
+        state = self.grill_state
         if state:
             remaining = state.get("profileRemainingTime", 0)
-            # 4294967295 (0xFFFFFFFF) means no profile / infinite
             if remaining == 4294967295:
                 remaining_display = None
             else:
@@ -384,104 +321,73 @@ class GMGProfileSensor(CoordinatorEntity, SensorEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        state = _get_state(self.coordinator, self._grill_id)
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
         if state:
             profile_id = state.get("curProfileId", 0)
             paused = state.get("curProfilePaused", 0)
             if profile_id > 0:
-                if paused:
-                    self._attr_native_value = "paused"
-                else:
-                    self._attr_native_value = "active"
+                self._attr_native_value = "paused" if paused else "active"
             else:
                 self._attr_native_value = "none"
         else:
-            self._attr_native_value = "none"
+            self._attr_native_value = None
         self.async_write_ha_state()
 
 
-class GMGFirmwareSensor(CoordinatorEntity, SensorEntity):
+class GMGFirmwareSensor(GMGBaseEntity, SensorEntity):
     """GMG firmware version sensor."""
 
-    _attr_has_entity_name = True
+    _attr_translation_key = "firmware_version"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:chip"
 
-    def __init__(self, coordinator: DataUpdateCoordinator, grill: dict) -> None:
-        super().__init__(coordinator)
-        self._grill = grill
-        self._grill_id = grill.get("grillId", "unknown")
-        self._grill_name = grill.get("grillName", "GMG Grill")
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the firmware sensor."""
+        super().__init__(coordinator, grill)
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_firmware"
-        self._attr_name = "Firmware Version"
         self._attr_native_value = None
 
     @property
-    def available(self) -> bool:
-        return True
-
-    @property
-    def device_info(self) -> dict[str, Any]:
-        return _device_info(self._grill, self._grill_id, self._grill_name)
-
-    @property
-    def icon(self) -> str:
-        return "mdi:chip"
-
-    @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        state = _get_state(self.coordinator, self._grill_id)
+        """Return software path attribute."""
+        state = self.grill_state
         if state:
             return {"software_path": state.get("softwarePath")}
         return {}
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        state = _get_state(self.coordinator, self._grill_id)
-        if state:
-            self._attr_native_value = state.get("firmwareVersion")
-        else:
-            self._attr_native_value = None
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
+        self._attr_native_value = state.get("firmwareVersion") if state else None
         self.async_write_ha_state()
 
 
-class GMGLastUpdatedSensor(CoordinatorEntity, SensorEntity):
+class GMGLastUpdatedSensor(GMGBaseEntity, SensorEntity):
     """GMG last updated timestamp sensor."""
 
-    _attr_has_entity_name = True
+    _attr_translation_key = "last_updated"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(self, coordinator: DataUpdateCoordinator, grill: dict) -> None:
-        super().__init__(coordinator)
-        self._grill = grill
-        self._grill_id = grill.get("grillId", "unknown")
-        self._grill_name = grill.get("grillName", "GMG Grill")
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the last updated sensor."""
+        super().__init__(coordinator, grill)
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_last_updated"
-        self._attr_name = "Last Updated"
         self._attr_native_value = None
-
-    @property
-    def available(self) -> bool:
-        return True
-
-    @property
-    def device_info(self) -> dict[str, Any]:
-        return _device_info(self._grill, self._grill_id, self._grill_name)
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        from datetime import datetime, timezone
-
-        state = _get_state(self.coordinator, self._grill_id)
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
         if state:
             ts = state.get("lastUpdated")
             if ts:
                 try:
-                    # Parse ISO timestamp, handle nanoseconds by truncating
-                    # e.g. "2026-02-08T06:36:20.744505113Z"
                     if "." in ts:
-                        base, frac = ts.split(".")
-                        frac = frac.rstrip("Z")[:6]  # Truncate to microseconds
+                        base, frac = ts.split(".", 1)
+                        frac = frac.rstrip("Z")[:6]
                         ts = f"{base}.{frac}+00:00"
                     else:
                         ts = ts.rstrip("Z") + "+00:00"
@@ -495,99 +401,50 @@ class GMGLastUpdatedSensor(CoordinatorEntity, SensorEntity):
         self.async_write_ha_state()
 
 
-def _linear_regression_rate(samples: deque) -> float | None:
-    """Compute rate of change (units per minute) via simple linear regression.
+class GMGProbeETASensor(GMGBaseEntity, SensorEntity):
+    """Estimate minutes until a food probe reaches its target temperature."""
 
-    samples: deque of (timestamp_seconds, value) tuples.
-    Returns slope in units/minute, or None if insufficient data.
-    """
-    n = len(samples)
-    if n < 3:
-        return None
-
-    # Use minutes relative to first sample for numerical stability
-    t0 = samples[0][0]
-    sum_x = sum_y = sum_xx = sum_xy = 0.0
-    for ts, val in samples:
-        x = (ts - t0) / 60.0  # minutes
-        sum_x += x
-        sum_y += val
-        sum_xx += x * x
-        sum_xy += x * val
-
-    denom = n * sum_xx - sum_x * sum_x
-    if abs(denom) < 1e-9:
-        return None
-
-    slope = (n * sum_xy - sum_x * sum_y) / denom
-    return slope
-
-
-class GMGProbeETASensor(CoordinatorEntity, SensorEntity):
-    """GMG probe ETA sensor.
-
-    Estimates minutes remaining until a food probe reaches its target
-    temperature, based on linear regression of recent readings.
-    """
-
-    _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.DURATION
     _attr_native_unit_of_measurement = UnitOfTime.MINUTES
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 0
-
-    # Max 24 hours -- beyond this the estimate is unreliable
     _MAX_ETA_MINUTES = 1440
 
     def __init__(
         self,
-        coordinator: DataUpdateCoordinator,
+        coordinator: GMGCloudCoordinator,
         grill: dict,
         probe_num: int,
         temp_field: str,
         target_field: str,
     ) -> None:
         """Initialize the ETA sensor."""
-        super().__init__(coordinator)
-        self._grill = grill
-        self._grill_id = grill.get("grillId", "unknown")
-        self._grill_name = grill.get("grillName", "GMG Grill")
+        super().__init__(coordinator, grill)
         self._probe_num = probe_num
         self._temp_field = temp_field
         self._target_field = target_field
-
-        # Rolling buffer: (timestamp_seconds, temperature)
-        self._samples: deque[tuple[float, float]] = deque(maxlen=20)
-
+        self._samples: deque[tuple[float, float]] = deque()
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_probe_{probe_num}_eta"
-        self._attr_name = f"Probe {probe_num} ETA"
+        self._attr_translation_key = f"probe_{probe_num}_eta"
         self._attr_native_value = None
         self._rate_per_minute: float | None = None
 
     @property
-    def available(self) -> bool:
-        return True
-
-    @property
-    def device_info(self) -> dict[str, Any]:
-        return _device_info(self._grill, self._grill_id, self._grill_name)
-
-    @property
     def icon(self) -> str:
+        """Return icon for ETA."""
         if self._attr_native_value is not None:
             return "mdi:timer-sand"
         return "mdi:timer-off-outline"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        from datetime import datetime, timezone, timedelta
-
+        """Return ETA attributes."""
         attrs: dict[str, Any] = {}
-        state = _get_state(self.coordinator, self._grill_id)
+        state = self.grill_state
         if state:
             attrs["current_temp"] = state.get(self._temp_field)
             target = state.get(self._target_field, 0)
-            attrs["target_temp"] = target if target > 0 else None
+            attrs["target_temp"] = target if target and target > 0 else None
         attrs["rate_per_minute"] = (
             round(self._rate_per_minute, 2)
             if self._rate_per_minute is not None
@@ -603,9 +460,16 @@ class GMGProbeETASensor(CoordinatorEntity, SensorEntity):
             attrs["eta_timestamp"] = None
         return attrs
 
+    def _prune_samples(self, now: float) -> None:
+        """Keep only samples inside the ETA regression window."""
+        cutoff = now - ETA_WINDOW.total_seconds()
+        while self._samples and self._samples[0][0] < cutoff:
+            self._samples.popleft()
+
     @callback
     def _handle_coordinator_update(self) -> None:
-        state = _get_state(self.coordinator, self._grill_id)
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
         if not state:
             self._attr_native_value = None
             self.async_write_ha_state()
@@ -613,37 +477,33 @@ class GMGProbeETASensor(CoordinatorEntity, SensorEntity):
 
         current_temp = state.get(self._temp_field)
         target_temp = state.get(self._target_field, 0)
+        now = time.monotonic()
 
-        # Record sample if we have a valid temperature
         if current_temp is not None and isinstance(current_temp, (int, float)):
-            self._samples.append((time.monotonic(), float(current_temp)))
+            self._samples.append((now, float(current_temp)))
+            self._prune_samples(now)
 
-        # No target set (0 means unset)
         if not target_temp or target_temp <= 0:
             self._attr_native_value = None
             self._rate_per_minute = None
             self.async_write_ha_state()
             return
 
-        # Already at or above target
         if current_temp is not None and current_temp >= target_temp:
             self._attr_native_value = 0
             self._rate_per_minute = None
             self.async_write_ha_state()
             return
 
-        # Compute rate via linear regression
-        rate = _linear_regression_rate(self._samples)
+        rate = linear_regression_rate(self._samples)
         self._rate_per_minute = rate
 
         if rate is None or rate <= 0.05:
-            # Not heating (stalled, cooling, or insufficient data)
             self._attr_native_value = None
             self.async_write_ha_state()
             return
 
         remaining = (target_temp - current_temp) / rate
-        # Clamp to reasonable max
         if remaining > self._MAX_ETA_MINUTES:
             self._attr_native_value = None
         else:
