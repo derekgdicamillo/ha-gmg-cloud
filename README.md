@@ -8,6 +8,16 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that monit
 
 This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.com/c0ryd/ha-gmg-cloud), focused on reliability for long cooks on Home Assistant Container (tested target: **2026.12.x**).
 
+## What’s new in 2.2.0
+
+- Every known cloud endpoint is polled/used: periodic `GET /grill`, state, commands, Cognito auth/refresh
+- Diagnostic **raw cloud state** sensor with the full `/state` payload as attributes
+- Auto-created **disabled-by-default** diagnostic sensors for any unmapped state keys (nothing returned is dropped)
+- Opt-in **capture mode** (options toggle, off by default): redacted request/response JSONL under `config/gmg_cloud_captures/`, including JWT `exp`/`iat` metadata (never tokens/passwords/emails/serials)
+- Service `gmg_cloud.export_capture` plus recent captures in the diagnostics download
+- Repair issues / warnings when new field names or enum values appear
+- Optional passive TCP connect probe to `remote.gmgserver.net:8061` **only when capture is on** (no application bytes sent; protocol still unknown)
+
 ## What’s new in 2.1.0
 
 - Domain services: set grill temp, set probe targets, set power mode (grill/smoke/pizza/off), refresh
@@ -68,9 +78,25 @@ For full HACS default-repo compliance (beyond custom-repository use), enable **I
 
 Enter your GMG Prime email and password once. After a successful login the integration stores a Cognito refresh token and removes the plaintext password from the config entry when possible. If the token later fails, Home Assistant prompts for reauthentication.
 
-Optional: configure the default power-on mode (grill / smoke / pizza) in the integration options.
+Optional (integration options):
+
+- Default power-on mode (grill / smoke / pizza)
+- **Capture mode** (off by default) — see below
 
 YAML configuration with a password is **not** supported.
+
+### Capture mode (sharing results)
+
+Use this during a real cook (or a cold test) to discover unknown fields such as profile/timer/mode values:
+
+1. **Settings → Devices & Services → Green Mountain Grill Cloud → Configure**
+2. Enable **Capture mode** and submit (the entry reloads)
+3. Run your cook / exercise the Prime app features you care about
+4. Download **Download diagnostics** for the integration, and/or call service `gmg_cloud.export_capture`
+5. Files live under Home Assistant `config/gmg_cloud_captures/` (rotating `capture_<entry>.jsonl` and timestamped snapshots)
+6. Turn capture **off** when finished
+
+Captures redact Authorization tokens, passwords, emails, and mask serials. Auth metadata such as JWT expiry (`exp`/`iat`) is kept. Prefer sharing the diagnostics JSON or a snapshot from a cold grill / short test cook — never paste live tokens.
 
 ## Entities
 
@@ -89,6 +115,8 @@ YAML configuration with a password is **not** supported.
 | Warning / Fire state | Operational detail |
 | Cook profile / ID / Step / Remaining | Profile monitoring from cloud state |
 | Probe ETA | Smoothed estimate using ~15 minutes of samples |
+| Raw cloud state | Diagnostic; full `/state` JSON as attributes + unmapped key list |
+| Cloud field *name* | Disabled-by-default diagnostics auto-created for unmapped keys |
 
 ### Number / Select
 
@@ -117,6 +145,7 @@ Target a GMG device from Developer Tools → Services or automations:
 | `gmg_cloud.set_probe_target` | `UF…!` / `Uf…!` for probe 1/2 |
 | `gmg_cloud.set_power_mode` | `UK001!` / `UK002!` / `UK003!` / `UN!` (refuses cool-down fights) |
 | `gmg_cloud.refresh` | Force an immediate poll |
+| `gmg_cloud.export_capture` | Copy redacted capture JSONL to a timestamped snapshot |
 
 ## Events
 
@@ -220,9 +249,9 @@ Polling is adaptive: about **12 seconds** while any grill is on, **60 seconds** 
 
 ## Intentionally not implemented (yet)
 
-- **Cook profile start/pause/resume/stop** — cloud state fields are monitored, but command payloads to start/control profiles are not verified
+- **Cook profile start/pause/resume/stop** — cloud state fields are monitored; write command payloads are **not guessed**
 - **Grill timers** — not present in the known state payload / command set used here
-- **Realtime TCP** (`remote.gmgserver.net:8061`) — left unused; polling remains the reliable path
+- **Realtime TCP protocol** (`remote.gmgserver.net:8061`) — framing/auth unknown; capture mode may run a **passive connect-only** probe (no data written). Polling remains the control path
 - **Pellet fill percentage** — only the low-pellets warning code is available from cloud state
 
 ## Limitations

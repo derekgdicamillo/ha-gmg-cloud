@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 import aiohttp
@@ -14,6 +14,9 @@ from .const import (
     COGNITO_CLIENT_ID,
     COGNITO_USER_POOL_ID,
 )
+
+if TYPE_CHECKING:
+    from .capture import CaptureRecorder
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +61,40 @@ class GMGCloudApi:
         self._session = session
         self._grills: list[dict] = []
         self._timeout = aiohttp.ClientTimeout(total=API_TIMEOUT)
+        self._capture: CaptureRecorder | None = None
+
+    def set_capture(self, capture: CaptureRecorder | None) -> None:
+        """Attach or clear the opt-in capture recorder."""
+        self._capture = capture
+
+    def _auth_claims(self) -> dict[str, Any] | None:
+        """Return redacted JWT claim metadata for capture (never the token)."""
+        if not self._capture or not self._capture.enabled:
+            return None
+        from .capture import jwt_claims
+
+        return jwt_claims(self._id_token)
+
+    def _maybe_capture_http(
+        self,
+        *,
+        method: str,
+        url: str,
+        status: int | None,
+        request_meta: dict[str, Any] | None = None,
+        response_body: Any = None,
+    ) -> None:
+        """Record a redacted HTTP exchange when capture is enabled."""
+        if not self._capture or not self._capture.enabled:
+            return
+        self._capture.record_http(
+            method=method,
+            url=url,
+            status=status,
+            request_meta=request_meta,
+            response_body=response_body,
+            auth_claims=self._auth_claims(),
+        )
 
     @property
     def refresh_token(self) -> str | None:
@@ -72,8 +109,25 @@ class GMGCloudApi:
             self._id_token = await self.hass.async_add_executor_job(
                 self._sync_authenticate
             )
+            if self._capture and self._capture.enabled:
+                self._capture.record(
+                    "auth",
+                    {
+                        "method": "password" if self.password else "refresh_token",
+                        "success": self._id_token is not None,
+                        "auth_claims": self._auth_claims(),
+                    },
+                )
             return self._id_token is not None
         except GMGAuthError:
+            if self._capture and self._capture.enabled:
+                self._capture.record(
+                    "auth",
+                    {
+                        "method": "password" if self.password else "refresh_token",
+                        "success": False,
+                    },
+                )
             raise
         except Exception as err:
             _LOGGER.error("Authentication failed: %s", err)
@@ -117,9 +171,19 @@ class GMGCloudApi:
             return False
         try:
             await self.hass.async_add_executor_job(self._sync_refresh_token)
+            if self._capture and self._capture.enabled:
+                self._capture.record(
+                    "auth_refresh",
+                    {"success": True, "auth_claims": self._auth_claims()},
+                )
             return True
         except Exception as err:
             _LOGGER.warning("Token refresh failed, re-authenticating: %s", err)
+            if self._capture and self._capture.enabled:
+                self._capture.record(
+                    "auth_refresh",
+                    {"success": False, "error": str(err)},
+                )
             if self.password or self._refresh_token:
                 try:
                     return await self.async_authenticate()
@@ -223,7 +287,19 @@ class GMGCloudApi:
         status, body = await self._request_raw("GET", url)
         if status == 200:
             self._grills = json.loads(body.decode())
+            self._maybe_capture_http(
+                method="GET",
+                url=url,
+                status=status,
+                response_body=self._grills,
+            )
             return self._grills
+        self._maybe_capture_http(
+            method="GET",
+            url=url,
+            status=status,
+            response_body=body.decode(errors="replace")[:500],
+        )
         raise GMGApiError(
             f"Failed to get grills: {status} - {body.decode(errors='replace')[:200]}"
         )
@@ -238,10 +314,29 @@ class GMGCloudApi:
         url = f"{API_BASE_URL}/grill/{path}/state"
         status, body = await self._request_raw("GET", url)
         if status == 200:
-            return json.loads(body.decode())
+            state = json.loads(body.decode())
+            self._maybe_capture_http(
+                method="GET",
+                url=url,
+                status=status,
+                response_body=state,
+            )
+            return state
         if status == 404:
             _LOGGER.debug("Grill %s not currently online", grill.get("grillId"))
+            self._maybe_capture_http(
+                method="GET",
+                url=url,
+                status=status,
+                response_body={"offline": True},
+            )
             return None
+        self._maybe_capture_http(
+            method="GET",
+            url=url,
+            status=status,
+            response_body=body.decode(errors="replace")[:500],
+        )
         raise GMGApiError(
             f"Failed to get grill state: {status} - {body.decode(errors='replace')[:200]}"
         )
@@ -251,8 +346,16 @@ class GMGCloudApi:
         path = self._grill_path(grill)
         url = f"{API_BASE_URL}/grill/{path}/command"
         headers = self._headers("application/octet-stream")
+        cmd_text = command_data.decode(errors="replace")
         status, body = await self._request_raw(
             "PUT", url, headers=headers, data=command_data
+        )
+        self._maybe_capture_http(
+            method="PUT",
+            url=url,
+            status=status,
+            request_meta={"command": cmd_text, "content_type": "application/octet-stream"},
+            response_body=body.decode(errors="replace")[:500] if body else None,
         )
         if status in (200, 201, 202):
             _LOGGER.info("Command sent successfully to %s", grill.get("grillId"))

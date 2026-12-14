@@ -31,6 +31,7 @@ SERVICE_SET_GRILL_TEMPERATURE = "set_grill_temperature"
 SERVICE_SET_PROBE_TARGET = "set_probe_target"
 SERVICE_SET_POWER_MODE = "set_power_mode"
 SERVICE_REFRESH = "refresh"
+SERVICE_EXPORT_CAPTURE = "export_capture"
 
 # Device-targeted services use device_id lists from the UI target selector.
 _DEVICE_IDS = {vol.Required("device_id"): vol.All(cv.ensure_list, [cv.string])}
@@ -62,6 +63,11 @@ SET_POWER_MODE_SCHEMA = vol.Schema(
 )
 
 REFRESH_SCHEMA = vol.Schema(dict(_DEVICE_IDS))
+
+# Entry-level service (no device required); falls back to the only loaded entry.
+EXPORT_CAPTURE_SCHEMA = vol.Schema(
+    {vol.Optional("config_entry_id"): cv.string}
+)
 
 
 def _runtime_for_device(hass: HomeAssistant, device_id: str) -> tuple[Any, dict[str, Any]]:
@@ -178,6 +184,39 @@ async def _async_refresh(hass: HomeAssistant, call: ServiceCall) -> None:
         await data.coordinator.async_request_refresh()
 
 
+def _runtime_for_entry(hass: HomeAssistant, entry_id: str | None) -> Any:
+    """Resolve runtime data for a config entry id (or the sole loaded entry)."""
+    if entry_id:
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is None or entry.domain != DOMAIN or entry.runtime_data is None:
+            raise HomeAssistantError(f"GMG Cloud entry not loaded: {entry_id}")
+        return entry.runtime_data
+
+    loaded = [
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if getattr(entry, "runtime_data", None) is not None
+    ]
+    if not loaded:
+        raise HomeAssistantError("No loaded GMG Cloud config entry")
+    if len(loaded) > 1:
+        raise HomeAssistantError(
+            "Multiple GMG Cloud entries loaded; pass config_entry_id"
+        )
+    return loaded[0].runtime_data
+
+
+async def _async_export_capture(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Copy the current capture JSONL to a timestamped snapshot under config."""
+    data = _runtime_for_entry(hass, call.data.get("config_entry_id"))
+    capture = data.capture
+    if capture is None:
+        raise HomeAssistantError("Capture recorder is not available")
+
+    path = await hass.async_add_executor_job(capture.export_snapshot)
+    _LOGGER.info("Exported GMG capture snapshot to %s", path)
+
+
 @callback
 def async_register_services(hass: HomeAssistant) -> None:
     """Register domain services once."""
@@ -195,6 +234,9 @@ def async_register_services(hass: HomeAssistant) -> None:
 
     async def handle_refresh(call: ServiceCall) -> None:
         await _async_refresh(hass, call)
+
+    async def handle_export_capture(call: ServiceCall) -> None:
+        await _async_export_capture(hass, call)
 
     hass.services.async_register(
         DOMAIN,
@@ -219,4 +261,10 @@ def async_register_services(hass: HomeAssistant) -> None:
         SERVICE_REFRESH,
         handle_refresh,
         schema=REFRESH_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_EXPORT_CAPTURE,
+        handle_export_capture,
+        schema=EXPORT_CAPTURE_SCHEMA,
     )

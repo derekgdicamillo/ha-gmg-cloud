@@ -15,13 +15,16 @@ from homeassistant.exceptions import (
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import GMGApiError, GMGAuthError, GMGCloudApi
+from .capture import CaptureRecorder
 from .const import (
+    CONF_CAPTURE_MODE,
     CONF_PREFERRED_MODE,
     CONF_REFRESH_TOKEN,
     DOMAIN,
     GRILL_MODE_GRILL,
 )
 from .coordinator import GMGCloudCoordinator
+from .discovery import FieldDiscovery
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,6 +45,8 @@ class GMGCloudData:
     coordinator: GMGCloudCoordinator
     grills: list[dict]
     preferred_modes: dict[str, str] = field(default_factory=dict)
+    capture: CaptureRecorder | None = None
+    discovery: FieldDiscovery | None = None
 
 
 type GMGConfigEntry = ConfigEntry[GMGCloudData]
@@ -56,6 +61,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: GMGConfigEntry) -> bool:
     if not password and not refresh_token:
         raise ConfigEntryAuthFailed("Missing GMG credentials; reauthentication required")
 
+    capture = CaptureRecorder(
+        hass,
+        entry.entry_id,
+        enabled=bool(entry.options.get(CONF_CAPTURE_MODE, False)),
+    )
+    discovery = FieldDiscovery(hass, entry.entry_id)
+
     api = GMGCloudApi(
         hass,
         email,
@@ -63,6 +75,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GMGConfigEntry) -> bool:
         refresh_token=refresh_token,
         session=async_get_clientsession(hass),
     )
+    api.set_capture(capture)
 
     try:
         await api.async_authenticate()
@@ -95,6 +108,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: GMGConfigEntry) -> bool:
     if not grills:
         raise ConfigEntryError(f"No grills found for account {email}")
 
+    for grill in grills:
+        discovery.observe_grill_info(grill)
+
     _LOGGER.info("Found %d grill(s) for account %s", len(grills), email)
     for grill in grills:
         _LOGGER.info(
@@ -109,7 +125,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: GMGConfigEntry) -> bool:
         grill.get("grillId", "unknown"): default_mode for grill in grills
     }
 
-    coordinator = GMGCloudCoordinator(hass, entry, api)
+    coordinator = GMGCloudCoordinator(
+        hass,
+        entry,
+        api,
+        capture=capture,
+        discovery=discovery,
+    )
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = GMGCloudData(
@@ -117,6 +139,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: GMGConfigEntry) -> bool:
         coordinator=coordinator,
         grills=grills,
         preferred_modes=preferred_modes,
+        capture=capture,
+        discovery=discovery,
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

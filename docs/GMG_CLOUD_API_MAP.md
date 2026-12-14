@@ -2,7 +2,7 @@
 
 Inventory of the Green Mountain Grills **Server Mode / GMG Prime cloud** surface as known from this fork (`derekgdicamillo/ha-gmg-cloud`), upstream `c0ryd/ha-gmg-cloud`, and public reverse-engineering / local-protocol projects. Local UDP (`:8080`) is cited only where it shares command strings or clarifies cloud field names.
 
-**Last updated:** 2026-12-14 (integration version 2.1.0)
+**Last updated:** 2026-12-14 (integration version 2.2.0)
 
 ### Status legend
 
@@ -31,9 +31,10 @@ Inventory of the Green Mountain Grills **Server Mode / GMG Prime cloud** surface
 | Password login | Cognito SRP via `pycognito.Cognito.authenticate` | config flow / reauth (password not kept when refresh token available) | implemented_unverified | `api.py` |
 | Refresh token | `Cognito.renew_access_token()` after storing `refresh_token` | config entry `refresh_token` | implemented_unverified | `api.py`, `__init__.py` |
 | ID token use | HTTP header `Authorization: <id_token>` (**no** `Bearer` prefix) | API client | implemented_unverified | `api.py` |
-| Access token lifetime | Not published for this pool | none | unknown | searched; clients refresh on 401/403 only |
+| Access token lifetime | Not published for this pool | capture `auth_claims.exp` when capture on | unknown | searched; clients refresh on 401/403; capture logs JWT exp/iat only |
 | Refresh token lifetime | Not published for this pool | none | unknown | same |
 | Reauth trigger | `GMGAuthError` → `ConfigEntryAuthFailed` | config reauth flow | implemented_tested | `__init__.py`, `config_flow.py`, tests |
+| Auth / refresh capture | Redacted JSONL events `auth` / `auth_refresh` | options `capture_mode` | implemented_tested | `capture.py`, `api.py` |
 
 ---
 
@@ -43,10 +44,10 @@ Base URL: `https://prime-api.gmgserver.net/v1`
 
 | Method | Path | Request | Response / notes | Exposed in integration | Status | Source |
 |--------|------|---------|------------------|------------------------|--------|--------|
-| `GET` | `/grill` | Auth header | JSON array of grill objects | setup / cache | implemented_unverified | `api.py` |
-| `GET` | `/grill/{connectionType}\|'{grillId}/state` | Auth; path segment URL-encoded (`remote%7C…`) | JSON state object; **404** = offline | coordinator poll | implemented_unverified | `api.py` |
-| `PUT` | `/grill/{connectionType}\|'{grillId}/command` | Auth; `Content-Type: application/octet-stream`; body = raw ASCII command bytes | Success `200`/`201`/`202` | command helpers + services | implemented_unverified | `api.py` |
-| Other REST (profiles CRUD, history, timers, devices) | — | — | — | none | unknown | not found in public clients |
+| `GET` | `/grill` | Auth header | JSON array of grill objects | setup + periodic refresh (~300s) + discovery | implemented_unverified | `api.py`, `coordinator.py` |
+| `GET` | `/grill/{connectionType}\|'{grillId}/state` | Auth; path segment URL-encoded (`remote%7C…`) | JSON state object; **404** = offline | coordinator poll; raw-state sensor; capture | implemented_unverified | `api.py` |
+| `PUT` | `/grill/{connectionType}\|'{grillId}/command` | Auth; `Content-Type: application/octet-stream`; body = raw ASCII command bytes | Success `200`/`201`/`202` | command helpers + services + capture | implemented_unverified | `api.py` |
+| Other REST (profiles CRUD, history, timers, devices) | — | — | — | none (not guessed) | unknown | not found in public clients |
 
 ### Grill list object fields (as used by this integration)
 
@@ -56,12 +57,13 @@ Base URL: `https://prime-api.gmgserver.net/v1`
 | `grillName` | Display name | device name | implemented_unverified | same |
 | `connectionType` | Path segment (default `"remote"`) | climate attribute `connection_type` | implemented_unverified | `api._grill_path`, climate attrs |
 | `bleName` | BLE / model hint | device model | implemented_unverified | `entity.gmg_device_info` |
+| *(any other key)* | Unmapped grill-list fields | discovery repair + diagnostics `info_keys` | implemented_tested (discovery) | `discovery.py` |
 
-### Related hosts (not implemented here)
+### Related hosts
 
 | Host | Role | Exposed | Status | Source |
 |------|------|---------|--------|--------|
-| `remote.gmgserver.net:8061` | Suspected realtime channel | constant only | known_not_implemented | `const.py` |
+| `remote.gmgserver.net:8061` | Suspected realtime channel | capture-only **passive TCP connect probe** (no bytes sent); protocol unknown | known_not_implemented (protocol) / implemented_tested (probe helper) | `tcp_probe.py`, `coordinator.py` |
 | `server.gmgserver.net` | Appears in grill local web UI “Remote Domain” | none | unknown | HA community thread |
 | `sharing.gmgserver.net` | Profile sharing links (compressed payload in URL) | none | known_not_implemented | public profile-sharing pages |
 
@@ -114,7 +116,8 @@ Temperatures are Fahrenheit unless noted.
 | `numProfileSteps` | Step count | int | attributes | implemented_unverified | state JSON |
 | `curProfilePaused` | Paused flag | 0/1 | cook profile status `paused` | implemented_unverified | state JSON |
 | `profileRemainingTime` | Remaining time; `4294967295` = none/infinite | treated as **seconds** here | `sensor.*_cook_profile_remaining` | implemented_unverified | state JSON; unit assumed |
-| `profileEndMode` | End-of-profile behavior | int; value table unknown | attribute only | known_not_implemented | field read, enum unknown |
+| `profileEndMode` | End-of-profile behavior | int; value table unknown | profile attributes + raw-state | known_not_implemented (enum) | field read, enum unknown |
+| *(any other key)* | Unmapped `/state` fields | — | raw-state attrs + disabled dynamic sensors + repair | implemented_tested (discovery) | `sensor.py`, `discovery.py` |
 | Pellet fill % | Continuous hopper level | — | none | unknown | not in known cloud state |
 | Timer remaining / timer id | App marketing feature | — | none | unknown | not in known cloud state |
 
@@ -207,14 +210,32 @@ Upstream note: from GMG Prime app `warningItemBuilder`.
 
 | Item | Detail | Exposed | Status | Source |
 |------|--------|---------|--------|--------|
-| Host | `remote.gmgserver.net` | `TCP_SERVER` constant | known_not_implemented | `const.py` |
-| Port | `8061` | `TCP_PORT` constant | known_not_implemented | `const.py` |
+| Host | `remote.gmgserver.net` | `TCP_SERVER` constant | known_not_implemented (protocol) | `const.py` |
+| Port | `8061` | `TCP_PORT` constant | known_not_implemented (protocol) | `const.py` |
 | TLS / plaintext | unknown | none | unknown | — |
 | Auth (token? grill id?) | unknown | none | unknown | — |
-| Framing / message types | unknown | none | unknown | no public client |
-| Relation to REST polling | suspected push alternate; unused here | polling only | known_not_implemented | fork README |
+| Framing / message types | unknown | **not attempted** | unknown | no public client |
+| Passive connect probe | `asyncio.open_connection` then close; `bytes_sent=0` | capture mode only; diagnostics `tcp_probe` | implemented_tested | `tcp_probe.py` |
+| Relation to REST polling | suspected push alternate | polling remains control path | known_not_implemented | fork README |
+
+**Not attempted:** any application-layer frames, auth handshake, or speculative writes to `:8061`.
 
 Server Mode qualitative note (FeatherKing): once in Server Mode, LAN UDP control stops and traffic goes through GMG cloud.
+
+---
+
+## 8b. Capture / discovery (integration tooling)
+
+| Item | Detail | Exposed | Status |
+|------|--------|---------|--------|
+| Options toggle | `capture_mode` (default off) | options flow | implemented_tested |
+| JSONL path | `config/gmg_cloud_captures/capture_<entry_id>.jsonl` (rotating) | filesystem | implemented_tested |
+| Redaction | tokens, passwords, emails, Authorization; serials masked; JWT exp/iat kept | capture + diagnostics | implemented_tested |
+| Export | `gmg_cloud.export_capture` | service | implemented_tested |
+| Diagnostics | recent capture tail + discovery summary | download diagnostics | implemented_tested |
+| Unknown fields/enums | repair issues `unknown_field` / `unknown_enum` | repairs + logs | implemented_tested |
+| Raw state sensor | full payload attributes | diagnostic entity | implemented_unverified |
+| Dynamic field sensors | disabled-by-default per unmapped key | diagnostic entities | implemented_unverified |
 
 ---
 
@@ -245,6 +266,8 @@ These are computed in Home Assistant from polled state:
 | Probe target reached | current ≥ target and target > 0 | binary sensors; event `gmg_cloud_probe_target_reached` | implemented_tested (logic) |
 | Connectivity | `/state` not 404 | `binary_sensor.*_connectivity` | implemented_unverified |
 | Preferred mode | stored in runtime / options; used on turn-on | select + options | implemented_unverified |
+| Raw / dynamic diagnostics | full payload + unmapped keys | sensors | implemented_unverified |
+| Capture / discovery | redacted JSONL + repairs | options, service, diagnostics | implemented_tested |
 
 ---
 
@@ -252,13 +275,14 @@ These are computed in Home Assistant from polled state:
 
 | Category | Items catalogued | implemented_* | known_not_implemented | unknown |
 |----------|-----------------:|--------------:|----------------------:|--------:|
-| Auth | 9 | 7 | 0 | 2 |
+| Auth | 10 | 8 | 0 | 2 |
 | REST endpoints (+ related hosts) | 6 | 3 | 1 | 2 |
-| Grill list fields | 4 | 4 | 0 | 0 |
+| Grill list fields | 5 | 5 | 0 | 0 |
 | Commands | 13 | 7 | 4 | 2 |
-| State / telemetry fields | 22 | 18 | 1 | 3 |
+| State / telemetry fields | 23 | 19 | 1 | 3 |
 | Enum values (grill/fire/warn/mode) | 27 | 25 | 0 | 2 |
-| Profile control / timer / realtime protocol | 10 | 4 (read-only profile) | 2 | 4 |
+| Profile control / timer / realtime protocol | 11 | 5 (read-only profile + TCP probe) | 2 | 4 |
+| Capture / discovery tooling | 8 | 8 | 0 | 0 |
 | Limits | 9 | 6 | 3 | 0 |
 
 Exact row counts overlap categories; use tables above as the source of truth.
@@ -280,10 +304,10 @@ Exact row counts overlap categories; use tables above as the source of truth.
 ### Safe capture guidance
 
 - Prefer a **cold grill** or dedicated short test cook; never fuzz commands mid-cook.
-- Use HA **diagnostics** (credentials redacted) plus temporary debug logging of response **keys** (not tokens).
+- Enable integration **Capture mode** (options), then use **Download diagnostics** and/or `gmg_cloud.export_capture`.
 - Capture with the **official Prime app** as ground truth; compare fields this integration already reads before adding new commands.
-- For network capture: isolate to `prime-api.gmgserver.net` and Cognito; **redact** `Authorization` headers and refresh tokens before sharing.
-- Do **not** send unknown binary/ASCII to `/command` or `:8061` until the exact payload is observed from the official app.
+- Files under `config/gmg_cloud_captures/` are already redacted; still avoid sharing if unsure.
+- Do **not** send unknown binary/ASCII to `/command` or `:8061` until the exact payload is observed from the official app. The optional TCP probe is connect-only.
 
 ---
 

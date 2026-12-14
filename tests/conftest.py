@@ -29,6 +29,7 @@ for _name in (
     "homeassistant.helpers.device_registry",
     "homeassistant.helpers.entity",
     "homeassistant.helpers.entity_platform",
+    "homeassistant.helpers.issue_registry",
     "homeassistant.helpers.update_coordinator",
 ):
     sys.modules.setdefault(_name, MagicMock())
@@ -52,6 +53,12 @@ _const.EntityCategory = MagicMock(DIAGNOSTIC="diagnostic")
 _exc = sys.modules["homeassistant.exceptions"]
 _exc.ConfigEntryAuthFailed = type("ConfigEntryAuthFailed", (Exception,), {})
 _exc.ConfigEntryNotReady = type("ConfigEntryNotReady", (Exception,), {})
+_exc.ConfigEntryError = type("ConfigEntryError", (Exception,), {})
+_exc.HomeAssistantError = type("HomeAssistantError", (Exception,), {})
+
+_ir = sys.modules["homeassistant.helpers.issue_registry"]
+_ir.IssueSeverity = MagicMock(WARNING="warning", ERROR="error")
+_ir.create_issue = MagicMock()
 
 class _DataUpdateCoordinator:
     def __init__(self, *args: Any, **kwargs: Any) -> None:

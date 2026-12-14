@@ -14,6 +14,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import GMGApiError, GMGAuthError, GMGCloudApi
 from .const import (
+    CONF_CAPTURE_MODE,
     CONF_PREFERRED_MODE,
     CONF_REFRESH_TOKEN,
     DOMAIN,
@@ -158,7 +159,7 @@ class GMGCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class GMGCloudOptionsFlow(config_entries.OptionsFlow):
-    """Handle options for preferred power-on mode."""
+    """Handle options for preferred power-on mode and capture mode."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -168,6 +169,7 @@ class GMGCloudOptionsFlow(config_entries.OptionsFlow):
             return self.async_create_entry(title="", data=user_input)
 
         current = self.config_entry.options.get(CONF_PREFERRED_MODE, GRILL_MODE_GRILL)
+        capture = bool(self.config_entry.options.get(CONF_CAPTURE_MODE, False))
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -175,6 +177,7 @@ class GMGCloudOptionsFlow(config_entries.OptionsFlow):
                     vol.Optional(CONF_PREFERRED_MODE, default=current): vol.In(
                         list(GRILL_MODES)
                     ),
+                    vol.Optional(CONF_CAPTURE_MODE, default=capture): bool,
                 }
             ),
         )

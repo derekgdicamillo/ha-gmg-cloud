@@ -16,7 +16,12 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import GMGConfigEntry
-from .const import ETA_RATE_FLOOR, ETA_WINDOW, WARNING_CODES
+from .const import (
+    ETA_RATE_FLOOR,
+    ETA_WINDOW,
+    KNOWN_STATE_KEYS,
+    WARNING_CODES,
+)
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
 from .util import (
@@ -53,6 +58,7 @@ async def async_setup_entry(
     data = entry.runtime_data
     coordinator = data.coordinator
     entities: list[SensorEntity] = []
+    known_dynamic: set[str] = set()
 
     for grill in data.grills:
         entities.extend(
@@ -98,10 +104,37 @@ async def async_setup_entry(
                 GMGLastUpdatedSensor(coordinator, grill),
                 GMGProbeETASensor(coordinator, grill, 1, "foodTemp", "setFoodTemp"),
                 GMGProbeETASensor(coordinator, grill, 2, "foodTemp2", "setFoodTemp2"),
+                GMGRawStateSensor(coordinator, grill),
             ]
         )
 
     async_add_entities(entities)
+
+    @callback
+    def _discover_dynamic_fields() -> None:
+        """Create disabled diagnostic sensors for unmapped state keys."""
+        new_entities: list[SensorEntity] = []
+        for grill in data.grills:
+            grill_id = grill.get("grillId")
+            if not grill_id or not coordinator.data:
+                continue
+            live = coordinator.data.get("grills", {}).get(grill_id) or {}
+            state = live.get("state") or {}
+            for key in state:
+                if key in KNOWN_STATE_KEYS:
+                    continue
+                unique = f"gmg_cloud_{grill_id}_field_{key}"
+                if unique in known_dynamic:
+                    continue
+                known_dynamic.add(unique)
+                new_entities.append(
+                    GMGDynamicFieldSensor(coordinator, grill, key)
+                )
+        if new_entities:
+            async_add_entities(new_entities)
+
+    entry.async_on_unload(coordinator.async_add_listener(_discover_dynamic_fields))
+    _discover_dynamic_fields()
 
 
 class GMGProbeSensor(GMGBaseEntity, SensorEntity):
@@ -610,5 +643,101 @@ class GMGProbeETASensor(GMGBaseEntity, SensorEntity):
             smoothed = smooth_value(previous, remaining)
             self._attr_native_value = round(max(0.0, smoothed), 1)
 
+        self.async_write_ha_state()
+
+
+class GMGRawStateSensor(GMGBaseEntity, SensorEntity):
+    """Diagnostic sensor exposing the full cloud state payload as attributes."""
+
+    _attr_translation_key = "raw_state"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:code-json"
+
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the raw state sensor."""
+        super().__init__(coordinator, grill)
+        self._attr_unique_id = f"gmg_cloud_{self._grill_id}_raw_state"
+        self._attr_native_value = "offline"
+        self._payload: dict[str, Any] = {}
+        self._unmapped_keys: list[str] = []
+
+    @property
+    def available(self) -> bool:
+        """Remain available so offline/raw dumps stay visible."""
+        return self.coordinator.last_update_success
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the full payload plus discovery helpers."""
+        attrs: dict[str, Any] = {
+            "payload": self._payload,
+            "unmapped_keys": self._unmapped_keys,
+            "key_count": len(self._payload),
+        }
+        info = (self._grill_data or {}).get("info") or {}
+        if info:
+            attrs["grill_info_keys"] = sorted(info.keys())
+        tcp = None
+        if self.coordinator.data:
+            tcp = self.coordinator.data.get("tcp_probe")
+        if tcp:
+            attrs["tcp_probe"] = tcp
+        return attrs
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        data = self._grill_data
+        if data and data.get("online") and data.get("state"):
+            state = dict(data["state"])
+            self._payload = state
+            self._unmapped_keys = sorted(
+                key for key in state if key not in KNOWN_STATE_KEYS
+            )
+            self._attr_native_value = f"{len(state)}_keys"
+        else:
+            self._payload = {}
+            self._unmapped_keys = []
+            self._attr_native_value = "offline"
+        self.async_write_ha_state()
+
+
+class GMGDynamicFieldSensor(GMGBaseEntity, SensorEntity):
+    """Disabled-by-default diagnostic sensor for an unmapped cloud state field."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_icon = "mdi:variable"
+
+    def __init__(
+        self,
+        coordinator: GMGCloudCoordinator,
+        grill: dict,
+        field_name: str,
+    ) -> None:
+        """Initialize a dynamic field sensor."""
+        super().__init__(coordinator, grill)
+        self._field_name = field_name
+        self._attr_unique_id = f"gmg_cloud_{self._grill_id}_field_{field_name}"
+        self._attr_name = f"Cloud field {field_name}"
+        self._attr_native_value = None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Identify the raw JSON key."""
+        return {"cloud_field": self._field_name}
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        state = self.grill_state
+        if state and self._field_name in state:
+            value = state[self._field_name]
+            if isinstance(value, (dict, list)):
+                self._attr_native_value = str(value)
+            else:
+                self._attr_native_value = value
+        else:
+            self._attr_native_value = None
         self.async_write_ha_state()
 

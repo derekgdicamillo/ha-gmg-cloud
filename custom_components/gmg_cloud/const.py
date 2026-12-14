@@ -31,6 +31,55 @@ CONF_EMAIL = "email"
 CONF_PASSWORD = "password"
 CONF_REFRESH_TOKEN = "refresh_token"
 CONF_PREFERRED_MODE = "preferred_mode"
+CONF_CAPTURE_MODE = "capture_mode"
+
+# Capture / discovery
+CAPTURE_DIRNAME = "gmg_cloud_captures"
+CAPTURE_MAX_BYTES = 5_000_000
+CAPTURE_DIAG_TAIL_LINES = 100
+GRILL_LIST_REFRESH_SECONDS = 300
+TCP_PROBE_TIMEOUT = 3.0
+
+# Known cloud JSON keys (anything else is treated as discovered/unmapped)
+KNOWN_STATE_KEYS = frozenset(
+    {
+        "grillTemp",
+        "setGrillTemp",
+        "foodTemp",
+        "foodTemp2",
+        "setFoodTemp",
+        "setFoodTemp2",
+        "grillState",
+        "grillMode",
+        "fireState",
+        "fireStateProgress",
+        "warningCode",
+        "firmwareVersion",
+        "softwarePath",
+        "lastUpdated",
+        "curProfileId",
+        "curProfileStepId",
+        "numProfileSteps",
+        "curProfilePaused",
+        "profileRemainingTime",
+        "profileEndMode",
+    }
+)
+KNOWN_GRILL_INFO_KEYS = frozenset(
+    {
+        "grillId",
+        "grillName",
+        "connectionType",
+        "bleName",
+    }
+)
+KNOWN_ENUM_VALUES = {
+    "grillState": frozenset({0, 1, 2, 3}),
+    "fireState": frozenset({0, 1, 2, 3, 4, 5, 198, 255}),
+    "warningCode": frozenset({0, 1, 2, 3, 4, 5}),
+    # grillMode full table unknown; 3 is used for pizza heuristic
+    "grillMode": frozenset({0, 1, 2, 3}),
+}
 
 # Grill modes
 GRILL_MODE_OFF = "off"

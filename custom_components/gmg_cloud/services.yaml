@@ -61,3 +61,10 @@ refresh:
       selector:
         device:
           integration: gmg_cloud
+
+export_capture:
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        text:

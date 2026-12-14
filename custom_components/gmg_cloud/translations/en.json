@@ -32,11 +32,22 @@
     "step": {
       "init": {
         "title": "GMG Cloud options",
-        "description": "Default power-on mode used when turning the grill on from Home Assistant",
+        "description": "Default power-on mode and optional redacted API capture for discovery",
         "data": {
-          "preferred_mode": "Preferred power-on mode"
+          "preferred_mode": "Preferred power-on mode",
+          "capture_mode": "Enable capture mode (redacted JSONL under config/gmg_cloud_captures)"
         }
       }
+    }
+  },
+  "issues": {
+    "unknown_field": {
+      "title": "Unknown GMG cloud field: {field}",
+      "description": "The cloud API returned an unexpected {scope} field named `{field}`. It is exposed on the raw-state diagnostic sensor (and a disabled dynamic sensor when it is a state key). Capture a cook with capture mode enabled and share diagnostics if you want it mapped."
+    },
+    "unknown_enum": {
+      "title": "Unknown GMG {field} value: {value}",
+      "description": "The cloud API returned `{field}={value}`, which is not in the known enum table. The raw value is still shown on entities/attributes. Enable capture mode during a cook to help document it."
     }
   },
   "entity": {
@@ -170,6 +181,9 @@
       },
       "probe_2_eta": {
         "name": "Probe 2 ETA"
+      },
+      "raw_state": {
+        "name": "Raw cloud state"
       }
     }
   },
@@ -211,6 +225,16 @@
     "refresh": {
       "name": "Refresh",
       "description": "Force an immediate cloud state refresh."
+    },
+    "export_capture": {
+      "name": "Export capture",
+      "description": "Copy the redacted capture JSONL to a timestamped snapshot under config/gmg_cloud_captures.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config entry ID",
+          "description": "Optional. Required only when multiple GMG Cloud entries are loaded."
+        }
+      }
     }
   }
 }
