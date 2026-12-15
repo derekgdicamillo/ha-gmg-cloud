@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -94,12 +95,17 @@ def test_capture_disabled_is_noop(tmp_path: Path) -> None:
 
 
 def test_discovery_flags_unknown_field_and_enum() -> None:
-    """Unknown keys/enums raise repair issues once."""
+    """Unknown keys/enums raise repair issues once, via the loop-safe helper."""
     hass = MagicMock()
+    # Simulate running inside the event loop thread (setup / coordinator refresh).
+    hass.loop_thread_id = threading.get_ident()
     discovery = FieldDiscovery(hass, "entry1")
     with patch("custom_components.gmg_cloud.discovery.ir") as ir_mock:
         ir_mock.IssueSeverity = MagicMock(WARNING="warning")
-        ir_mock.create_issue = MagicMock()
+        ir_mock.create_issue = MagicMock(
+            side_effect=RuntimeError("Cannot be called from within the event loop")
+        )
+        ir_mock.async_create_issue = MagicMock()
         discovery.observe_state(
             {
                 "grillTemp": 200,
@@ -120,9 +126,27 @@ def test_discovery_flags_unknown_field_and_enum() -> None:
         assert "extraMeta" in discovery.unknown_grill_keys
         assert 99 in discovery.unknown_enums["warningCode"]
         # First observation creates issues; second should not duplicate markers
-        assert ir_mock.create_issue.call_count >= 3
+        assert ir_mock.async_create_issue.call_count == 3
+        ir_mock.create_issue.assert_not_called()
+        for call in ir_mock.async_create_issue.call_args_list:
+            assert call.kwargs["is_fixable"] is False
         summary = discovery.summary()
         assert "brandNewKey" in summary["unknown_state_keys"]
+
+
+
+def test_discovery_uses_threadsafe_helper_off_loop() -> None:
+    """Outside the loop thread, the threadsafe ir.create_issue is used."""
+    hass = MagicMock()
+    hass.loop_thread_id = -1  # not this thread
+    discovery = FieldDiscovery(hass, "entry1")
+    with patch("custom_components.gmg_cloud.discovery.ir") as ir_mock:
+        ir_mock.IssueSeverity = MagicMock(WARNING="warning")
+        ir_mock.create_issue = MagicMock()
+        ir_mock.async_create_issue = MagicMock()
+        discovery.observe_grill_info({"grillId": "1", "extraMeta": "x"})
+        ir_mock.create_issue.assert_called_once()
+        ir_mock.async_create_issue.assert_not_called()
 
 
 @pytest.mark.asyncio

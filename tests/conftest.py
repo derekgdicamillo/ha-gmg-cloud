@@ -59,6 +59,8 @@ _exc.HomeAssistantError = type("HomeAssistantError", (Exception,), {})
 _ir = sys.modules["homeassistant.helpers.issue_registry"]
 _ir.IssueSeverity = MagicMock(WARNING="warning", ERROR="error")
 _ir.create_issue = MagicMock()
+_ir.async_create_issue = MagicMock()
+_ir.async_delete_issue = MagicMock()
 
 class _DataUpdateCoordinator:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
