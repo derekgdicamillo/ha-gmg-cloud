@@ -14,8 +14,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import GMGCloudData, GMGConfigEntry
 from .api import GMGApiError
+from .const import TEMP_HOLD_SECONDS
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
+from .util import OptimisticHold
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,6 +62,8 @@ class GMGProbeTargetNumber(GMGBaseEntity, NumberEntity):
         self._attr_translation_key = f"probe_{probe}_target"
         self._attr_native_value = None
         self._api_field = "setFoodTemp" if probe == 1 else "setFoodTemp2"
+        # A just-written target is held until the lagging cloud echoes it back
+        self._hold = OptimisticHold()
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -67,7 +71,8 @@ class GMGProbeTargetNumber(GMGBaseEntity, NumberEntity):
         state = self.grill_state
         if state:
             val = state.get(self._api_field, 0)
-            self._attr_native_value = val if val and val > 0 else None
+            observed = val if val and val > 0 else None
+            self._attr_native_value = self._hold.resolve(observed)
         else:
             self._attr_native_value = None
         self.async_write_ha_state()
@@ -85,6 +90,7 @@ class GMGProbeTargetNumber(GMGBaseEntity, NumberEntity):
             return
 
         self._attr_native_value = temp
+        self._hold.set(temp, TEMP_HOLD_SECONDS)
         self.async_write_ha_state()
         self.coordinator.trigger_burst()
         await self.coordinator.async_request_refresh()

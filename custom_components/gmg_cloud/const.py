@@ -23,6 +23,45 @@ SCAN_INTERVAL_IDLE = 60  # when grill is off
 SCAN_INTERVAL_BURST = 5  # briefly after a command
 SCAN_BURST_DURATION = 30
 
+# Optimistic-write grace windows (seconds). The GMG cloud lags the grill: a
+# power-on was seen to show grillState 0 for ~70 s before it flipped to 1, so
+# HA must not trust a "0" straight after sending the command.
+POWER_ON_HOLD_SECONDS = 180
+POWER_OFF_HOLD_SECONDS = 90
+TEMP_HOLD_SECONDS = 60
+
+# Cloud command payloads that are not parameterised. All strings come from the
+# GMG Prime app (GrillMessage._getMessageString, GrillProtocol enum).
+# powerOff is the shutdown/cool-down request; "UN!" is the app's getFirmware.
+CMD_POWER_OFF = b"UK004!"
+
+# grillState / fireState labels (from the app and live payloads)
+GRILL_STATES = {
+    0: "off",
+    1: "grilling",
+    2: "fan_mode",
+    3: "smoking",
+}
+FIRE_STATES = {
+    0: "default",
+    1: "off",
+    2: "startup",
+    3: "running",
+    4: "cool_down",
+    5: "fail",
+    198: "cold_smoke",
+    255: "cooldown",
+}
+
+# Climate "phase" attribute values
+PHASE_OFF = "off"
+PHASE_STARTING = "starting"
+PHASE_HEATING = "heating"
+PHASE_SMOKING = "smoking"
+PHASE_SHUTTING_DOWN = "shutting_down"
+PHASE_COOLING_DOWN = "cooling_down"
+PHASE_FAULT = "fault"
+
 # HTTP
 API_TIMEOUT = 30
 
