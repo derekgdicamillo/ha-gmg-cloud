@@ -85,6 +85,7 @@ async def async_get_config_entry_diagnostics(
             "seen_state_keys": sorted(coordinator.seen_state_keys),
             "seen_grill_keys": sorted(coordinator.seen_grill_keys),
             "tcp_probe": coordinator.last_tcp_probe,
+            "account_auth_type": getattr(coordinator, "account_auth_type", None),
         },
         "discovery": discovery,
         "capture": {

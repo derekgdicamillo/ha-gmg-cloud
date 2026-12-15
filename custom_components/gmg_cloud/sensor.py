@@ -19,6 +19,7 @@ from . import GMGConfigEntry
 from .const import (
     ETA_RATE_FLOOR,
     ETA_WINDOW,
+    CALIBRATION_KEYS,
     KNOWN_STATE_KEYS,
     STATUS_WAITING_FOR_GRILL,
     WARNING_CODES,
@@ -26,6 +27,7 @@ from .const import (
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
 from .util import (
+    probe_value,
     decode_app_commands,
     linear_regression_rate,
     normalize_profile_remaining,
@@ -158,6 +160,7 @@ class GMGProbeSensor(GMGBaseEntity, SensorEntity):
         """Initialize the sensor."""
         super().__init__(coordinator, grill)
         self._api_field = api_field
+        self._is_food_probe = api_field in ("foodTemp", "foodTemp2")
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_{key}"
         self._attr_translation_key = translation_key
         self._attr_native_value = None
@@ -170,11 +173,24 @@ class GMGProbeSensor(GMGBaseEntity, SensorEntity):
             val = state.get(self._api_field)
             if self._api_field.startswith("set") and (val is None or val == 0):
                 self._attr_native_value = None
+            elif self._is_food_probe:
+                # Unplugged probe (613 / 0): no reading rather than a fake temp
+                self._attr_native_value = probe_value(val)
             else:
                 self._attr_native_value = val
         else:
             self._attr_native_value = None
         self.async_write_ha_state()
+
+
+    @property
+    def available(self) -> bool:
+        """Food probe sensors are unavailable while the probe is unplugged."""
+        if not super().available:
+            return False
+        if self._is_food_probe:
+            return probe_value((self.grill_state or {}).get(self._api_field)) is not None
+        return True
 
 
 class GMGStatusSensor(GMGBaseEntity, SensorEntity):
@@ -241,6 +257,14 @@ class GMGStatusSensor(GMGBaseEntity, SensorEntity):
         if queued:
             attrs["queued_commands_on_other_record"] = queued
         attrs["commands_blocked"] = True
+        auth = (self._grill_data or {}).get("account_auth_type")
+        if auth:
+            attrs["account_sign_in_type"] = auth
+            attrs["hint"] = (
+                "Server Mode grills report to the GMG account that last set them up "
+                "in the Prime app. If the app is signed in with Google or Apple (or "
+                "another email), add this integration with that same account."
+            )
         return attrs
 
 
@@ -494,9 +518,17 @@ class GMGFirmwareSensor(GMGBaseEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return software path attribute."""
         state = self.grill_state
-        if state:
-            return {"software_path": state.get("softwarePath")}
-        return {}
+        if not state:
+            return {}
+        attrs: dict[str, Any] = {
+            "software_path": state.get("softwarePath"),
+            "grill_type": state.get("grillType"),
+            "api_version": state.get("apiVersion"),
+        }
+        for key in CALIBRATION_KEYS:
+            if key in state:
+                attrs[key] = state.get(key)
+        return attrs
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -585,7 +617,7 @@ class GMGProbeETASensor(GMGBaseEntity, SensorEntity):
         attrs: dict[str, Any] = {}
         state = self.grill_state
         if state:
-            attrs["current_temp"] = state.get(self._temp_field)
+            attrs["current_temp"] = probe_value(state.get(self._temp_field))
             target = state.get(self._target_field, 0)
             attrs["target_temp"] = target if target and target > 0 else None
         attrs["rate_per_minute"] = (
@@ -627,13 +659,19 @@ class GMGProbeETASensor(GMGBaseEntity, SensorEntity):
             self.async_write_ha_state()
             return
 
-        current_temp = state.get(self._temp_field)
+        current_temp = probe_value(state.get(self._temp_field))
         target_temp = state.get(self._target_field, 0)
         now = time.monotonic()
 
-        if current_temp is not None and isinstance(current_temp, (int, float)):
-            self._samples.append((now, float(current_temp)))
-            self._prune_samples(now)
+        if current_temp is None:
+            # Probe unplugged: no samples, no estimate
+            self._samples.clear()
+            self._reset_estimate()
+            self.async_write_ha_state()
+            return
+
+        self._samples.append((now, float(current_temp)))
+        self._prune_samples(now)
 
         if not target_temp or target_temp <= 0:
             self._reset_estimate()

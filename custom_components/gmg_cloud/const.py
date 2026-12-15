@@ -69,6 +69,25 @@ KNOWN_STATE_KEYS = frozenset(
         "appCommands",
         "pk",
         "sk",
+        # Seen on a live Peak/Prime in Server Mode (2.3.0)
+        "alertFlags",
+        "apiVersion",
+        "encKey",
+        "encPayload",
+        "firmwareOptionFlags",
+        "grillId",
+        "grillIp",
+        "grillType",
+        "highFoodProbe1Adjust",
+        "highFoodProbe2Adjust",
+        "highGrillAdjust",
+        "lowFoodProbe1Adjust",
+        "lowFoodProbe2Adjust",
+        "lowGrillAdjust",
+        "objectId",
+        "profileEnd",
+        "profileId",
+        "profileSteps",
     }
 )
 KNOWN_GRILL_INFO_KEYS = frozenset(
@@ -88,7 +107,22 @@ KNOWN_GRILL_INFO_KEYS = frozenset(
 )
 
 # Cloud fields that must never appear in entities, attributes, diagnostics or logs
-SECRET_CLOUD_KEYS = frozenset({"encKey", "pk", "sk"})
+SECRET_CLOUD_KEYS = frozenset(
+    {"encKey", "encPayload", "pk", "sk", "objectId", "grillIp"}
+)
+
+# Food probe readings at/above this (e.g. 613) or <= 0 mean "no probe plugged in"
+PROBE_UNPLUGGED_MIN_F = 600
+
+# Probe/grill calibration offsets shown as firmware-sensor attributes
+CALIBRATION_KEYS = (
+    "lowGrillAdjust",
+    "highGrillAdjust",
+    "lowFoodProbe1Adjust",
+    "highFoodProbe1Adjust",
+    "lowFoodProbe2Adjust",
+    "highFoodProbe2Adjust",
+)
 
 # Status sensor value while the cloud says the grill has never connected
 STATUS_WAITING_FOR_GRILL = "waiting_for_grill"

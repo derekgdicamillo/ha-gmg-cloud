@@ -108,6 +108,7 @@ async def test_coordinator_gates_pending_and_reports_backlog(api: GMGCloudApi) -
     coord.seen_grill_keys = set()
     coord._sibling_records = {}
     coord._warned_backlog = set()
+    coord.account_auth_type = None
     coord.update_interval = None
 
     data = await coord._async_update_data()
@@ -127,3 +128,21 @@ async def test_coordinator_gates_pending_and_reports_backlog(api: GMGCloudApi) -
     assert data["grills"]["12245117"]["command_block_reason"] is None
     assert await api.async_set_grill_temp(REMOTE, 225)
 
+
+
+def test_account_auth_type() -> None:
+    from custom_components.gmg_cloud.util import account_auth_type
+    assert account_auth_type("cognito.1234-abcd") == "cognito"
+    assert account_auth_type("google.998877") == "google"
+    assert account_auth_type(None) is None
+    assert account_auth_type("noprefix") is None
+
+
+async def test_get_account_id_and_header(hass) -> None:
+    client = GMGCloudApi(hass, "u@example.com", password="x", session=MagicMock())
+    client._id_token = "t"
+    assert client._headers()["x-auth-type"] == "cognito"
+    client._request_raw = AsyncMock(return_value=(200, b'{"id": "cognito.abc", "pk": "p"}'))
+    assert await client.async_get_account_id() == "cognito.abc"
+    client._request_raw = AsyncMock(return_value=(500, b"x"))
+    assert await client.async_get_account_id() is None

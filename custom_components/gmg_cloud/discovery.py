@@ -41,6 +41,19 @@ class FieldDiscovery:
             for key in keys:
                 # No-op when the issue does not exist
                 ir.async_delete_issue(self.hass, DOMAIN, f"unknown_field_{scope}_{key}")
+        # Clear every leftover unknown-field issue; fields that are still
+        # unknown are re-raised by observe_state/observe_grill_info on first poll.
+        try:
+            registry = ir.async_get(self.hass)
+            stale = [
+                issue_id
+                for (domain, issue_id) in list(registry.issues)
+                if domain == DOMAIN and str(issue_id).startswith("unknown_field_")
+            ]
+        except Exception:  # noqa: BLE001
+            stale = []
+        for issue_id in stale:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     @callback
     def observe_state(self, state: dict[str, Any] | None) -> None:

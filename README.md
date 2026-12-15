@@ -8,6 +8,14 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that monit
 
 This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.com/c0ryd/ha-gmg-cloud), focused on reliability for long cooks on Home Assistant Container (tested target: **2026.12.x**).
 
+## What’s new in 2.3.0
+
+- All fields a live Peak/Prime returns in Server Mode are now known (no more "Unknown GMG cloud field" Repairs); leftover unknown-field issues are cleared on setup.
+- `encKey`, `encPayload`, `pk`, `sk`, `objectId` and `grillIp` are redacted everywhere (attributes, diagnostics, captures).
+- Unplugged food probes (GMG sends 613, ~601 or 0) now show as unavailable instead of a fake temperature; probe ETA, "connected" and "target reached" follow the same rule.
+- Firmware sensor attributes add grill type, API version and the grill/probe calibration offsets.
+- Sends `x-auth-type: cognito` like the Prime app and shows the account sign-in type (status sensor while waiting for the grill, and diagnostics).
+
 ## What’s new in 2.2.3
 
 - **Commands are refused while a grill is pending or offline.** GMG queues every command in the cloud (`appCommands`) even if the grill is not listening, and a queued command, including power-on, can run when the grill next checks in. The integration now raises/logs an error and sends nothing in that state.
@@ -258,7 +266,7 @@ Polling is adaptive: about **12 seconds** while any grill is on, **60 seconds** 
 The status sensor shows `waiting_for_grill` when GMG's cloud has a grill registered for your account but holds **no state record** for it (`GET /grill/remote|{grillId}/state` returns `{"status":"pending",...}`, `/logs` is empty). This is decided by GMG's server, not by this integration: the Prime app appears to use the same REST endpoint (its APK is a Dio/REST client against `prime-api.gmgserver.net/v1`).
 
 - A grill with a lit red server-mode LED and an open TCP connection to `remote.gmgserver.net:8061` can still be pending if the server never associated it with the account record (for example after a board reset or re-provisioning).
-- The Prime app can show live temperatures from **Bluetooth** while the cloud is empty. To check, turn Bluetooth off on the phone (or walk out of range) and see whether the app still updates. If it goes offline, the cloud really has no data and no client can read it.
+- **Likely cause: a different GMG account.** When the Prime app sets up or "recovers" a grill in Server Mode it writes its own account's USER ID and `encKey` to the grill over Bluetooth (message `UE…` with `remote.gmgserver.net`/`8061`). The grill then reports only to that account. The app signs in with email/password (`x-auth-type: cognito`) or Google/Apple/Facebook; each is a separate GMG account even with the same email. If the status sensor's `account_sign_in_type` is `cognito` but you sign in to the app with Google/Apple, this integration is looking at the wrong account.
 - Possible fix on the GMG side (untested): in the Prime app remove the grill and add it again in Server Mode (this re-creates the cloud record). Then reload this integration.
 - Per GMG's own FAQ, the app only sends **power-on** over Bluetooth for safety. Cloud power-on may be accepted and queued but not honoured; don't rely on it.
 
