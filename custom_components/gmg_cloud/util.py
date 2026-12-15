@@ -83,6 +83,13 @@ def command_block_reason(live: dict[str, Any] | None) -> str | None:
     return None
 
 
+def account_auth_type(account_id: str | None) -> str | None:
+    """Return the sign-in type prefix of a GMG account id ("cognito", "google", ...)."""
+    if not account_id or "." not in account_id:
+        return None
+    return account_id.split(".", 1)[0] or None
+
+
 def decode_app_commands(value: Any, *, limit: int = 20) -> list[str] | None:
     """Decode appCommands (list of Node Buffer dicts or strings) to short text.
 

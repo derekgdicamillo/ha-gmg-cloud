@@ -241,6 +241,14 @@ class GMGStatusSensor(GMGBaseEntity, SensorEntity):
         if queued:
             attrs["queued_commands_on_other_record"] = queued
         attrs["commands_blocked"] = True
+        auth = (self._grill_data or {}).get("account_auth_type")
+        if auth:
+            attrs["account_sign_in_type"] = auth
+            attrs["hint"] = (
+                "Server Mode grills report to the GMG account that last set them up "
+                "in the Prime app. If the app is signed in with Google or Apple (or "
+                "another email), add this integration with that same account."
+            )
         return attrs
 
 

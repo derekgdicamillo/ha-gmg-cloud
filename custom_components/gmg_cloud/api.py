@@ -230,6 +230,8 @@ class GMGCloudApi:
         """Get API headers. No Bearer prefix per GMG API."""
         return {
             "Authorization": self._id_token or "",
+            # The Prime app sends this on every call (cognito/google/apple/facebook)
+            "x-auth-type": "cognito",
             "Content-Type": content_type,
         }
 
@@ -319,6 +321,24 @@ class GMGCloudApi:
         raise GMGApiError(
             f"Failed to get grills: {status} - {body.decode(errors='replace')[:200]}"
         )
+
+    async def async_get_account_id(self) -> str | None:
+        """Read-only GET /account; return the account id, e.g. "cognito.<uuid>".
+
+        A grill in Server Mode reports to the account whose USER ID the app wrote
+        to it over Bluetooth during setup/recovery. If the phone app is signed in
+        with Google/Apple (id "google."/"apple."), that is a different GMG account
+        from this email/password login, and this login's state stays "pending".
+        """
+        status, body = await self._request_raw("GET", f"{API_BASE_URL}/account")
+        if status != 200:
+            return None
+        try:
+            data = json.loads(body.decode())
+        except ValueError:
+            return None
+        value = data.get("id") if isinstance(data, dict) else None
+        return value if isinstance(value, str) else None
 
     async def async_get_grill_state(self, grill: dict) -> dict | None:
         """Get current state of a grill.

@@ -22,7 +22,7 @@ from .const import (
     SCAN_INTERVAL_BURST,
     SCAN_INTERVAL_IDLE,
 )
-from .util import command_block_reason, is_pending_state
+from .util import account_auth_type, command_block_reason, is_pending_state
 
 if TYPE_CHECKING:
     from .capture import CaptureRecorder
@@ -62,6 +62,7 @@ class GMGCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.seen_state_keys: set[str] = set()
         self.seen_grill_keys: set[str] = set()
         self._sibling_records: dict[str, list[dict[str, Any]]] = {}
+        self.account_auth_type: str | None = None
         self._warned_backlog: set[str] = set()
 
     @property
@@ -83,6 +84,13 @@ class GMGCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Refresh GET /grill periodically so list fields stay current."""
         grills = await self.api.async_get_grills()
         self._last_grill_list_refresh = time.monotonic()
+        if self.account_auth_type is None:
+            try:
+                self.account_auth_type = account_auth_type(
+                    await self.api.async_get_account_id()
+                )
+            except GMGApiError:
+                pass
         for grill in grills:
             self.seen_grill_keys.update(grill.keys())
             if self.discovery:
@@ -177,6 +185,7 @@ class GMGCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if block and (list_refreshed or grill_id not in self._sibling_records):
                     await self._async_inspect_siblings(grill)
                 entry["other_records"] = self._sibling_records.get(grill_id, [])
+                entry["account_auth_type"] = self.account_auth_type
                 if state and state.get("grillState", 0) > 0:
                     any_active = True
 
