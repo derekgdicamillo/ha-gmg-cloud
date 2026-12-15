@@ -85,6 +85,9 @@
       "connectivity": {
         "name": "Connectivity"
       },
+      "cook_profile_paused": {
+        "name": "Cook profile paused"
+      },
       "probe_1_connected": {
         "name": "Probe 1 connected"
       },
@@ -153,6 +156,9 @@
           "cold_smoke": "Cold smoke",
           "cooldown": "Cooldown"
         }
+      },
+      "fire_progress": {
+        "name": "Fire progress"
       },
       "cook_profile": {
         "name": "Cook profile",

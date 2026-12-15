@@ -20,7 +20,7 @@ from .const import (
 )
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
-from .util import probe_value, probe_target_reached
+from .util import probe_value, probe_target_reached, profile_paused
 
 
 async def async_setup_entry(
@@ -82,6 +82,7 @@ async def async_setup_entry(
             )
         )
         entities.append(GMGConnectivitySensor(data.coordinator, grill))
+        entities.append(GMGProfilePausedSensor(data.coordinator, grill))
         entities.append(
             GMGProbeConnectedSensor(data.coordinator, grill, probe=1, field="foodTemp")
         )
@@ -160,6 +161,29 @@ class GMGWarningBinarySensor(GMGBaseEntity, BinarySensorEntity):
                     "warning_code": self._warning_code,
                 },
             )
+        self.async_write_ha_state()
+
+
+class GMGProfilePausedSensor(GMGBaseEntity, BinarySensorEntity):
+    """On while the running cook profile is paused (curProfilePaused)."""
+
+    _attr_translation_key = "cook_profile_paused"
+
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the profile paused sensor."""
+        super().__init__(coordinator, grill)
+        self._attr_unique_id = f"gmg_cloud_{self._grill_id}_profile_paused"
+        self._attr_is_on = None
+
+    @property
+    def icon(self) -> str:
+        """Pause icon while paused."""
+        return "mdi:pause-circle" if self._attr_is_on else "mdi:play-circle-outline"
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        self._attr_is_on = profile_paused(self.grill_state)
         self.async_write_ha_state()
 
 

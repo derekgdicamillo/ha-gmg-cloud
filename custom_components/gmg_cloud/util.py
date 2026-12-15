@@ -306,3 +306,32 @@ def grill_phase(
     if grill_state == 3:
         return PHASE_SMOKING
     return PHASE_HEATING
+
+
+def fire_progress(state: dict[str, Any] | None) -> int | None:
+    """Return fireStateProgress (0-100 %) for startup/cool-down, or None.
+
+    None (unknown) when there is no state, the grill is off (grillState 0), or
+    the value is missing or not a number. Values are clamped to 0-100.
+    """
+    if not state:
+        return None
+    if int(state.get("grillState", 0) or 0) == 0:
+        return None
+    raw = state.get("fireStateProgress")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    return int(max(0, min(100, raw)))
+
+
+def profile_paused(state: dict[str, Any] | None) -> bool | None:
+    """Return True when the cook profile is paused, None without state."""
+    if not state:
+        return None
+    raw = state.get("curProfilePaused", 0)
+    if isinstance(raw, bool):
+        return raw
+    try:
+        return int(raw or 0) != 0
+    except (TypeError, ValueError):
+        return None

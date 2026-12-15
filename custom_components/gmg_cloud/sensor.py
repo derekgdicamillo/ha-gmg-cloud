@@ -11,7 +11,12 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import EntityCategory, UnitOfTemperature, UnitOfTime
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfTemperature,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -29,6 +34,7 @@ from .const import (
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
 from .util import (
+    fire_progress,
     probe_value,
     decode_app_commands,
     linear_regression_rate,
@@ -85,6 +91,7 @@ async def async_setup_entry(
                 GMGStatusSensor(coordinator, grill),
                 GMGWarningSensor(coordinator, grill),
                 GMGFireStateSensor(coordinator, grill),
+                GMGFireProgressSensor(coordinator, grill),
                 GMGProfileSensor(coordinator, grill),
                 GMGProfileIdSensor(coordinator, grill),
                 GMGProfileStepSensor(coordinator, grill),
@@ -397,6 +404,28 @@ class GMGProfileSensor(GMGBaseEntity, SensorEntity):
                 self._attr_native_value = "none"
         else:
             self._attr_native_value = None
+        self.async_write_ha_state()
+
+
+class GMGFireProgressSensor(GMGBaseEntity, SensorEntity):
+    """Startup / cool-down progress (fireStateProgress, 0-100 %)."""
+
+    _attr_translation_key = "fire_progress"
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:progress-clock"
+
+    def __init__(self, coordinator: GMGCloudCoordinator, grill: dict) -> None:
+        """Initialize the fire progress sensor."""
+        super().__init__(coordinator, grill)
+        self._attr_unique_id = f"gmg_cloud_{self._grill_id}_fire_progress"
+        self._attr_native_value = None
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        # Unknown while the grill is off; otherwise the cloud's percentage
+        self._attr_native_value = fire_progress(self.grill_state)
         self.async_write_ha_state()
 
 
