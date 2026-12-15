@@ -22,7 +22,7 @@ from .const import (
     SCAN_INTERVAL_BURST,
     SCAN_INTERVAL_IDLE,
 )
-from .util import is_pending_state
+from .util import command_block_reason, is_pending_state
 
 if TYPE_CHECKING:
     from .capture import CaptureRecorder
@@ -61,6 +61,8 @@ class GMGCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_tcp_probe: dict[str, Any] | None = None
         self.seen_state_keys: set[str] = set()
         self.seen_grill_keys: set[str] = set()
+        self._sibling_records: dict[str, list[dict[str, Any]]] = {}
+        self._warned_backlog: set[str] = set()
 
     @property
     def capture_enabled(self) -> bool:
@@ -102,6 +104,29 @@ class GMGCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.capture and self.capture.enabled:
             self.capture.record("tcp_probe", result)
 
+    async def _async_inspect_siblings(self, grill: dict) -> None:
+        """Read-only look at the other local/remote record while a grill is not ready."""
+        grill_id = grill.get("grillId")
+        try:
+            records = await self.api.async_get_sibling_records(grill)
+        except GMGApiError as err:
+            _LOGGER.debug("Sibling record check failed for %s: %s", grill_id, err)
+            return
+        self._sibling_records[grill_id] = records
+        for rec in records:
+            queued = rec.get("queued_commands") or []
+            if queued and grill_id not in self._warned_backlog:
+                self._warned_backlog.add(grill_id)
+                _LOGGER.warning(
+                    "GMG cloud holds %d queued command(s) %s on the %r record of "
+                    "grill %s. They were queued while the grill was not checking "
+                    "in and may run when it does. This integration cannot clear them.",
+                    len(queued),
+                    queued,
+                    rec.get("connectionType"),
+                    grill_id,
+                )
+
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch state for all known grills."""
         try:
@@ -110,11 +135,13 @@ class GMGCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             now = time.monotonic()
             grills = self.api.get_cached_grills()
+            list_refreshed = False
             if (
                 not grills
                 or now - self._last_grill_list_refresh >= GRILL_LIST_REFRESH_SECONDS
             ):
                 grills = await self._async_refresh_grill_list()
+                list_refreshed = True
 
             await self._async_maybe_tcp_probe()
 
@@ -143,6 +170,13 @@ class GMGCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "pending": pending,
                     "pending_message": (state or {}).get("message") if pending else None,
                 }
+                entry = data["grills"][grill_id]
+                block = command_block_reason(entry)
+                self.api.set_grill_ready(grill_id, block)
+                entry["command_block_reason"] = block
+                if block and (list_refreshed or grill_id not in self._sibling_records):
+                    await self._async_inspect_siblings(grill)
+                entry["other_records"] = self._sibling_records.get(grill_id, [])
                 if state and state.get("grillState", 0) > 0:
                     any_active = True
 

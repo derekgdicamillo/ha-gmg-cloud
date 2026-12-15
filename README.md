@@ -8,6 +8,12 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that monit
 
 This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.com/c0ryd/ha-gmg-cloud), focused on reliability for long cooks on Home Assistant Container (tested target: **2026.12.x**).
 
+## What’s new in 2.2.3
+
+- **Commands are refused while a grill is pending or offline.** GMG queues every command in the cloud (`appCommands`) even if the grill is not listening, and a queued command, including power-on, can run when the grill next checks in. The integration now raises/logs an error and sends nothing in that state.
+- The status sensor and diagnostics show any command backlog found on the grill's *other* (`local`) record, which state polling never sees. A one-time warning is logged if a backlog exists. (Versions before 2.2.2 sent commands to the `local` record because entities bound to the first of the duplicate list entries.)
+- README troubleshooting for `waiting_for_grill` / "Grill has not connected to the server yet".
+
 ## What’s new in 2.2.0
 
 - Every known cloud endpoint is polled/used: periodic `GET /grill`, state, commands, Cognito auth/refresh
@@ -246,6 +252,15 @@ Authenticates with AWS Cognito (same as GMG Prime) and polls:
 - `PUT /grill/{connectionType}|{grillId}/command` — plaintext commands (`UT…`, `UK00x!`, `UN!`, etc.)
 
 Polling is adaptive: about **12 seconds** while any grill is on, **60 seconds** when idle, and a short **5-second** burst after commands.
+
+## Troubleshooting: "Grill has not connected to the server yet"
+
+The status sensor shows `waiting_for_grill` when GMG's cloud has a grill registered for your account but holds **no state record** for it (`GET /grill/remote|{grillId}/state` returns `{"status":"pending",...}`, `/logs` is empty). This is decided by GMG's server, not by this integration: the Prime app appears to use the same REST endpoint (its APK is a Dio/REST client against `prime-api.gmgserver.net/v1`).
+
+- A grill with a lit red server-mode LED and an open TCP connection to `remote.gmgserver.net:8061` can still be pending if the server never associated it with the account record (for example after a board reset or re-provisioning).
+- The Prime app can show live temperatures from **Bluetooth** while the cloud is empty. To check, turn Bluetooth off on the phone (or walk out of range) and see whether the app still updates. If it goes offline, the cloud really has no data and no client can read it.
+- Possible fix on the GMG side (untested): in the Prime app remove the grill and add it again in Server Mode (this re-creates the cloud record). Then reload this integration.
+- Per GMG's own FAQ, the app only sends **power-on** over Bluetooth for safety. Cloud power-on may be accepted and queued but not honoured; don't rely on it.
 
 ## Intentionally not implemented (yet)
 

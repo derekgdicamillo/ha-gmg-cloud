@@ -49,6 +49,8 @@ async def async_get_config_entry_diagnostics(
                 "preferred_mode": data.preferred_modes.get(grill_id),
                 "online": bool(live and live.get("online")),
                 "pending": bool(live and live.get("pending")),
+                "command_block_reason": live.get("command_block_reason") if live else None,
+                "other_records": (live or {}).get("other_records", []),
                 "state": async_redact_data(live.get("state"), TO_REDACT)
                 if live and live.get("state")
                 else None,

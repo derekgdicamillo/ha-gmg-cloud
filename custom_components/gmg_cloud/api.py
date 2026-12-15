@@ -14,7 +14,7 @@ from .const import (
     COGNITO_CLIENT_ID,
     COGNITO_USER_POOL_ID,
 )
-from .util import dedupe_grills
+from .util import decode_app_commands, dedupe_grills
 
 if TYPE_CHECKING:
     from .capture import CaptureRecorder
@@ -28,6 +28,14 @@ class GMGAuthError(Exception):
 
 class GMGApiError(Exception):
     """API error."""
+
+
+class GMGGrillNotReadyError(GMGApiError):
+    """Command refused: the grill is pending or offline in the GMG cloud.
+
+    Nothing is sent. GMG would otherwise queue the command and run it whenever
+    the grill next checks in, possibly unattended.
+    """
 
 
 class GMGCloudApi:
@@ -61,6 +69,8 @@ class GMGCloudApi:
         self._cognito: Any = None
         self._session = session
         self._grills: list[dict] = []
+        self._raw_grills: list[dict] = []
+        self._not_ready: dict[str, str] = {}
         self._timeout = aiohttp.ClientTimeout(total=API_TIMEOUT)
         self._capture: CaptureRecorder | None = None
 
@@ -294,6 +304,9 @@ class GMGCloudApi:
                 status=status,
                 response_body=raw_grills,
             )
+            # Keep the undeduped list: the sibling (local) record can hold a
+            # command backlog (see async_get_sibling_records)
+            self._raw_grills = [g for g in raw_grills if isinstance(g, dict)]
             # One entry per grillId (GMG lists a grill as both local and remote)
             self._grills = dedupe_grills(raw_grills)
             return self._grills
@@ -344,8 +357,51 @@ class GMGCloudApi:
             f"Failed to get grill state: {status} - {body.decode(errors='replace')[:200]}"
         )
 
+    def set_grill_ready(self, grill_id: str | None, block_reason: str | None) -> None:
+        """Record (from the coordinator) whether commands may be sent to a grill."""
+        if not grill_id:
+            return
+        if block_reason:
+            self._not_ready[grill_id] = block_reason
+        else:
+            self._not_ready.pop(grill_id, None)
+
+    async def async_get_sibling_records(self, grill: dict) -> list[dict[str, Any]]:
+        """Read-only: inspect the other connectionType records for this grillId.
+
+        GMG lists one grill as both "local" and "remote". Earlier versions sent
+        commands to whichever came first (local), leaving a backlog there that
+        the remote record, and so HA's state polling, never shows.
+        Returns [{"connectionType", "has_state", "queued_commands"}].
+        """
+        grill_id = grill.get("grillId")
+        used = grill.get("connectionType", "remote")
+        out: list[dict[str, Any]] = []
+        for other in self._raw_grills:
+            conn = other.get("connectionType")
+            if other.get("grillId") != grill_id or not conn or conn == used:
+                continue
+            state = await self.async_get_grill_state(other)
+            queued = decode_app_commands((state or {}).get("appCommands"))
+            out.append(
+                {
+                    "connectionType": conn,
+                    "has_state": state is not None,
+                    "has_telemetry": bool(state and "grillTemp" in state),
+                    "queued_commands": queued if queued is not None else [],
+                }
+            )
+        return out
+
     async def async_send_command(self, grill: dict, command_data: bytes) -> bool:
         """Send command to grill as application/octet-stream."""
+        reason = self._not_ready.get(grill.get("grillId", ""))
+        if reason:
+            raise GMGGrillNotReadyError(
+                f"Grill {grill.get('grillId')} is {reason} in the GMG cloud; "
+                "command not sent (it would be queued and could run unattended "
+                "when the grill next checks in)"
+            )
         path = self._grill_path(grill)
         url = f"{API_BASE_URL}/grill/{path}/command"
         headers = self._headers("application/octet-stream")

@@ -2,7 +2,7 @@
 
 Inventory of the Green Mountain Grills **Server Mode / GMG Prime cloud** surface as known from this fork (`derekgdicamillo/ha-gmg-cloud`), upstream `c0ryd/ha-gmg-cloud`, and public reverse-engineering / local-protocol projects. Local UDP (`:8080`) is cited only where it shares command strings or clarifies cloud field names.
 
-**Last updated:** 2026-12-14 (integration version 2.2.0)
+**Last updated:** 2026-12-14 (integration version 2.2.3)
 
 ### Status legend
 
@@ -48,6 +48,15 @@ Base URL: `https://prime-api.gmgserver.net/v1`
 | `GET` | `/grill/{connectionType}\|'{grillId}/state` | Auth; path segment URL-encoded (`remote%7C…`) | JSON state object; **404** = offline | coordinator poll; raw-state sensor; capture | implemented_unverified | `api.py` |
 | `PUT` | `/grill/{connectionType}\|'{grillId}/command` | Auth; `Content-Type: application/octet-stream`; body = raw ASCII command bytes | Success `200`/`201`/`202` | command helpers + services + capture | implemented_unverified | `api.py` |
 | Other REST (profiles CRUD, history, timers, devices) | — | — | — | none (not guessed) | unknown | not found in public clients |
+
+### Behaviour notes (verified read-only against a live Peak/Prime account, 2026-12-14)
+
+- `GET /grill` returns the same grill twice (`connectionType` `local` and `remote`); only `remote` has `encKey`. State records are separate per type: `sk` is `GRILLSTATE|{type}|{grillId}`, `pk` is the account.
+- `GET /grill/remote|{id}/state` → `{"status":"pending","message":"Grill has not connected to the server yet"}` when no state record exists (no `pk`/`sk` in the body). The `local` state record can exist with only `appCommands` + `pk`/`sk` after a `PUT .../command` to it.
+- Unknown ids (objectId, localId, other connection types) return 404 `{"message":"Grill not found"}`.
+- Other routes seen on the same host: `GET /account`, `/time`, `/firmware`, `/profile`, `/grill/{id}/logs` (empty `[]` for a pending grill). The Prime APK strings show only these REST calls plus Cognito; no websocket/MQTT/Firebase-DB state channel.
+- `remote.gmgserver.net` is also embedded in the app; it is most likely the server address the app writes to the grill over Bluetooth during Server Mode provisioning, not a channel the app reads state from.
+- Per the app's FAQ strings, power-on is only sent over Bluetooth ("for safety reasons").
 
 ### Grill list object fields (as used by this integration)
 

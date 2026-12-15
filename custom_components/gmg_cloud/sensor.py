@@ -188,6 +188,7 @@ class GMGStatusSensor(GMGBaseEntity, SensorEntity):
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_status"
         self._attr_native_value = "offline"
         self._pending_message: str | None = None
+        self._other_records: list[dict[str, Any]] = []
 
     @property
     def available(self) -> bool:
@@ -213,6 +214,7 @@ class GMGStatusSensor(GMGBaseEntity, SensorEntity):
         """Handle updated data from the coordinator."""
         data = self._grill_data
         self._pending_message = None
+        self._other_records = (data or {}).get("other_records", [])
         if data and data.get("pending"):
             # Cloud knows the grill but it has not reported in yet
             self._attr_native_value = STATUS_WAITING_FOR_GRILL
@@ -228,9 +230,18 @@ class GMGStatusSensor(GMGBaseEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Show the cloud's own message while waiting for the grill."""
-        if self._pending_message:
-            return {"cloud_message": self._pending_message}
-        return None
+        if not self._pending_message:
+            return None
+        attrs: dict[str, Any] = {"cloud_message": self._pending_message}
+        queued = [
+            cmd
+            for rec in self._other_records
+            for cmd in rec.get("queued_commands", [])
+        ]
+        if queued:
+            attrs["queued_commands_on_other_record"] = queued
+        attrs["commands_blocked"] = True
+        return attrs
 
 
 class GMGWarningSensor(GMGBaseEntity, SensorEntity):
