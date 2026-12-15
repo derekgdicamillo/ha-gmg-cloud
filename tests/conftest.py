@@ -118,6 +118,26 @@ class _HVACAction:
     IDLE = "idle"
 
 
+class _SensorEntity:
+    """Plain stand-in for SensorEntity."""
+
+    def async_write_ha_state(self) -> None:
+        pass
+
+
+class _BinarySensorEntity:
+    """Plain stand-in for BinarySensorEntity."""
+
+    def async_write_ha_state(self) -> None:
+        pass
+
+
+_const.PERCENTAGE = "%"
+_sensor = sys.modules["homeassistant.components.sensor"]
+_sensor.SensorEntity = _SensorEntity
+_bsensor = sys.modules["homeassistant.components.binary_sensor"]
+_bsensor.BinarySensorEntity = _BinarySensorEntity
+
 _climate = sys.modules["homeassistant.components.climate"]
 _climate.ClimateEntity = _ClimateEntity
 _climate.HVACMode = _HVACMode

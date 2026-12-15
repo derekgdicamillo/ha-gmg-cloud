@@ -8,6 +8,11 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that monit
 
 This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.com/c0ryd/ha-gmg-cloud), focused on reliability for long cooks on Home Assistant Container (tested target: **2026.12.x**).
 
+## What’s new in 2.4.0
+
+- **Fire progress** sensor (%): the grill's `fireStateProgress` for startup and cool-down, 0–100. Unknown while the grill is off.
+- **Cook profile paused** binary sensor (`curProfilePaused`).
+
 ## What’s new in 2.3.2
 
 - Climate uses Home Assistant's native temperature API (`native_current_temperature`, `native_target_temperature`, `native_temperature_unit`); the old members stop working in HA 2027.11. (This was hot-fixed in the live install as "2.3.1"; 2.3.2 is the released version with it plus everything in 2.3.1.)
@@ -136,8 +141,8 @@ Captures redact Authorization tokens, passwords, emails, and mask serials. Auth 
 |--------|-------------|
 | Grill temp / Food probes / Targets | Temperature readings |
 | Status | off, grilling, smoking, fan_mode, offline |
-| Warning / Fire state | Operational detail |
-| Cook profile / ID / Step / Remaining | Profile monitoring from cloud state |
+| Warning / Fire state / Fire progress | Operational detail; Fire progress is startup/cool-down % (unknown when off) |
+| Cook profile / ID / Step / Remaining | Profile monitoring from cloud state (plus binary sensor **Cook profile paused**) |
 | Probe ETA | Smoothed estimate using ~15 minutes of samples |
 | Raw cloud state | Diagnostic; full `/state` JSON as attributes + unmapped key list |
 | Cloud field *name* | Disabled-by-default diagnostics auto-created for unmapped keys |
