@@ -67,6 +67,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GMGConfigEntry) -> bool:
         enabled=bool(entry.options.get(CONF_CAPTURE_MODE, False)),
     )
     discovery = FieldDiscovery(hass, entry.entry_id)
+    discovery.async_cleanup_resolved_issues()
 
     api = GMGCloudApi(
         hass,

@@ -14,6 +14,7 @@ from .const import (
     COGNITO_CLIENT_ID,
     COGNITO_USER_POOL_ID,
 )
+from .util import dedupe_grills
 
 if TYPE_CHECKING:
     from .capture import CaptureRecorder
@@ -286,13 +287,15 @@ class GMGCloudApi:
         url = f"{API_BASE_URL}/grill"
         status, body = await self._request_raw("GET", url)
         if status == 200:
-            self._grills = json.loads(body.decode())
+            raw_grills = json.loads(body.decode())
             self._maybe_capture_http(
                 method="GET",
                 url=url,
                 status=status,
-                response_body=self._grills,
+                response_body=raw_grills,
             )
+            # One entry per grillId (GMG lists a grill as both local and remote)
+            self._grills = dedupe_grills(raw_grills)
             return self._grills
         self._maybe_capture_http(
             method="GET",

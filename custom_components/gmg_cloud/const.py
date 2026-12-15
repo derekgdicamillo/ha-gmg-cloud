@@ -63,6 +63,12 @@ KNOWN_STATE_KEYS = frozenset(
         "curProfilePaused",
         "profileRemainingTime",
         "profileEndMode",
+        # Seen on newer grills / unconnected grills (2.2.2)
+        "status",
+        "message",
+        "appCommands",
+        "pk",
+        "sk",
     }
 )
 KNOWN_GRILL_INFO_KEYS = frozenset(
@@ -71,8 +77,22 @@ KNOWN_GRILL_INFO_KEYS = frozenset(
         "grillName",
         "connectionType",
         "bleName",
+        # Seen in the grill list (2.2.2); none are used for entities
+        "objectId",
+        "localId",
+        "lastUpdated",
+        "encKey",
+        "pk",
+        "sk",
     }
 )
+
+# Cloud fields that must never appear in entities, attributes, diagnostics or logs
+SECRET_CLOUD_KEYS = frozenset({"encKey", "pk", "sk"})
+
+# Status sensor value while the cloud says the grill has never connected
+STATUS_WAITING_FOR_GRILL = "waiting_for_grill"
+PENDING_STATUS = "pending"
 KNOWN_ENUM_VALUES = {
     "grillState": frozenset({0, 1, 2, 3}),
     "fireState": frozenset({0, 1, 2, 3, 4, 5, 198, 255}),

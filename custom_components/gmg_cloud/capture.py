@@ -35,6 +35,10 @@ _REDACT_KEYS = {
     "RefreshToken",
     "IdToken",
     "AccessToken",
+    # Grill list / state secrets
+    "encKey",
+    "pk",
+    "sk",
 }
 
 _SENSITIVE_SUBSTRINGS = ("token", "password", "secret", "authorization", "email")

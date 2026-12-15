@@ -125,6 +125,7 @@
           "fan_mode": "Fan mode",
           "smoking": "Smoking",
           "offline": "Offline",
+          "waiting_for_grill": "Waiting for grill",
           "active": "Active",
           "online": "Online"
         }
