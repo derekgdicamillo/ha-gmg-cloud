@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
@@ -30,6 +31,7 @@ class FieldDiscovery:
         self.unknown_grill_keys: set[str] = set()
         self.unknown_enums: dict[str, set[Any]] = {}
 
+    @callback
     def observe_state(self, state: dict[str, Any] | None) -> None:
         """Inspect a grill state payload for unknown keys/values."""
         if not state:
@@ -41,6 +43,7 @@ class FieldDiscovery:
             if key in KNOWN_ENUM_VALUES:
                 self._check_enum(key, value)
 
+    @callback
     def observe_grill_info(self, info: dict[str, Any] | None) -> None:
         """Inspect a grill list item for unknown keys."""
         if not info:
@@ -69,12 +72,8 @@ class FieldDiscovery:
             normalized,
             sorted(known),
         )
-        ir.create_issue(
-            self.hass,
-            DOMAIN,
+        self._create_issue(
             f"unknown_enum_{field}_{normalized}",
-            is_fixable=True,
-            severity=ir.IssueSeverity.WARNING,
             translation_key="unknown_enum",
             translation_placeholders={
                 "field": field,
@@ -88,18 +87,39 @@ class FieldDiscovery:
             return
         self._seen_unknown_keys.add(marker)
         _LOGGER.warning("GMG cloud returned unknown %s field: %s", scope, key)
-        ir.create_issue(
-            self.hass,
-            DOMAIN,
+        self._create_issue(
             f"unknown_field_{scope}_{key}",
-            is_fixable=True,
-            severity=ir.IssueSeverity.WARNING,
             translation_key="unknown_field",
             translation_placeholders={
                 "scope": scope,
                 "field": key,
             },
         )
+
+    def _create_issue(
+        self,
+        issue_id: str,
+        *,
+        translation_key: str,
+        translation_placeholders: dict[str, str],
+    ) -> None:
+        """Create a repair issue safely from either the event loop or a thread.
+
+        All current callers (setup and coordinator refresh) run inside the
+        event loop, where the sync ``ir.create_issue`` raises RuntimeError.
+        Use the loop-safe ``ir.async_create_issue`` there, and fall back to
+        the threadsafe helper if this is ever reached from an executor thread.
+        """
+        kwargs: dict[str, Any] = {
+            "is_fixable": False,
+            "severity": ir.IssueSeverity.WARNING,
+            "translation_key": translation_key,
+            "translation_placeholders": translation_placeholders,
+        }
+        if getattr(self.hass, "loop_thread_id", None) == threading.get_ident():
+            ir.async_create_issue(self.hass, DOMAIN, issue_id, **kwargs)
+        else:
+            ir.create_issue(self.hass, DOMAIN, issue_id, **kwargs)
 
     @callback
     def summary(self) -> dict[str, Any]:
