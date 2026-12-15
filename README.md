@@ -8,9 +8,15 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that monit
 
 This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.com/c0ryd/ha-gmg-cloud), focused on reliability for long cooks on Home Assistant Container (tested target: **2026.12.x**).
 
-## What’s new in 2.3.1
+## What’s new in 2.3.2
 
 - The grill climate entity now uses Home Assistant's native temperature API (`native_temperature_unit`, `native_current_temperature`, `native_target_temperature`). This removes the "provides the deprecated temperature_unit / current_temperature / target_temperature, this will stop working in Home Assistant 2027.11" log warnings. No entity IDs, states or behavior change.
+
+## What’s new in 2.3.1
+
+- **Fixed the Off flicker after power-on.** The cloud takes tens of seconds to report `grillState 1` after `UK001!`; Heat is now held for up to 3 minutes (or until the cloud reports the grill on) instead of flipping back to Off. The same hold protects a just-set grill/probe target temperature from snapping back to the old value.
+- **Off now really shuts the grill down.** 2.3.0 sent `UN!`, which in the GMG Prime app is *getFirmware* (a read), so Off did nothing. Off now sends `UK004!` (the app's `GrillProtocol.powerOff`), and the grill runs its own cool-down; it is never a hard power cut. Off is only sent while the grill is on (`grillState` 1 or 3), never during startup-before-it-reports or cool-down.
+- The climate entity shows a clear `hvac_action` (heating / fan during cool-down / off) and `phase` attribute: `off`, `starting`, `heating`, `smoking`, `shutting_down`, `cooling_down`, `fault`, plus `fire_state_label` and `fire_state_progress`.
 
 ## What’s new in 2.3.0
 
@@ -122,7 +128,7 @@ Captures redact Authorization tokens, passwords, emails, and mask serials. Auth 
 
 | Entity | Description |
 |--------|-------------|
-| *(device name)* | Current/target grill temp. Heat/Off only. Turn-on uses the preferred mode. |
+| *(device name)* | Current/target grill temp. Heat/Off only. Heat powers on in the preferred mode and stays Heat while the grill starts. Off sends the grill's shutdown (`UK004!`) and it cools down by itself. Attributes `phase`, `fire_state_label`, `fire_state_progress`; `hvac_action` is heating, fan (cool-down) or off. |
 
 ### Sensors
 
@@ -161,7 +167,7 @@ Target a GMG device from Developer Tools → Services or automations:
 |---------|---------|
 | `gmg_cloud.set_grill_temperature` | `UT{NNN}!` (150–550°F) |
 | `gmg_cloud.set_probe_target` | `UF…!` / `Uf…!` for probe 1/2 |
-| `gmg_cloud.set_power_mode` | `UK001!` / `UK002!` / `UK003!` / `UN!` (refuses cool-down fights) |
+| `gmg_cloud.set_power_mode` | `UK001!` / `UK002!` / `UK003!` / `UK004!` (off; refuses cool-down fights) |
 | `gmg_cloud.refresh` | Force an immediate poll |
 | `gmg_cloud.export_capture` | Copy redacted capture JSONL to a timestamped snapshot |
 
@@ -261,7 +267,7 @@ Authenticates with AWS Cognito (same as GMG Prime) and polls:
 
 - `GET /grill` — discover grills
 - `GET /grill/{connectionType}|{grillId}/state` — temperatures and status
-- `PUT /grill/{connectionType}|{grillId}/command` — plaintext commands (`UT…`, `UK00x!`, `UN!`, etc.)
+- `PUT /grill/{connectionType}|{grillId}/command` — plaintext commands (`UT…`, `UK00x!`, etc.)
 
 Polling is adaptive: about **12 seconds** while any grill is on, **60 seconds** when idle, and a short **5-second** burst after commands.
 

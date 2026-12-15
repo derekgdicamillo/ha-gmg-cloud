@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.components.climate import (
     ClimateEntity,
     ClimateEntityFeature,
+    HVACAction,
     HVACMode,
 )
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
@@ -16,12 +17,20 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import GMGConfigEntry
 from .api import GMGApiError
 from .const import (
+    FIRE_STATES,
     GRILL_MODE_GRILL,
+    GRILL_STATES,
     MAX_TEMP_F,
     MIN_TEMP_F,
+    PHASE_COOLING_DOWN,
+    PHASE_OFF,
+    POWER_OFF_HOLD_SECONDS,
+    POWER_ON_HOLD_SECONDS,
+    TEMP_HOLD_SECONDS,
 )
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
+from .util import OptimisticHold, grill_is_on, grill_phase, power_shows_on
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -71,11 +80,24 @@ class GMGClimateEntity(GMGBaseEntity, ClimateEntity):
         self._target_temp: float | None = None
         self._current_temp: float | None = None
         self._hvac_mode = HVACMode.OFF
+        self._phase = PHASE_OFF
+        # Optimistic writes held until the (lagging) cloud reports them.
+        self._power_hold = OptimisticHold()  # "on" / "off"
+        self._temp_hold = OptimisticHold()  # target temperature
 
     @property
     def hvac_mode(self) -> HVACMode:
         """Return current HVAC mode."""
         return self._hvac_mode
+
+    @property
+    def hvac_action(self) -> HVACAction:
+        """Return what the grill is doing right now."""
+        if self._phase == PHASE_OFF:
+            return HVACAction.OFF
+        if self._phase == PHASE_COOLING_DOWN:
+            return HVACAction.FAN
+        return HVACAction.HEATING
 
     @property
     def native_current_temperature(self) -> float | None:
@@ -96,13 +118,17 @@ class GMGClimateEntity(GMGBaseEntity, ClimateEntity):
             "preferred_mode": self._runtime.preferred_modes.get(
                 self._grill_id, GRILL_MODE_GRILL
             ),
+            "phase": self._phase,
         }
         state = self.grill_state
         if state:
             attrs.update(
                 {
                     "fire_state": state.get("fireState"),
+                    "fire_state_label": FIRE_STATES.get(state.get("fireState", 0)),
+                    "fire_state_progress": state.get("fireStateProgress"),
                     "grill_state": state.get("grillState"),
+                    "grill_state_label": GRILL_STATES.get(state.get("grillState", 0)),
                     "grill_mode": state.get("grillMode"),
                     "warning_code": state.get("warningCode"),
                     "firmware_version": state.get("firmwareVersion"),
@@ -118,22 +144,27 @@ class GMGClimateEntity(GMGBaseEntity, ClimateEntity):
         if state:
             self._current_temp = state.get("grillTemp")
             target = state.get("setGrillTemp")
-            if target and target > 0:
-                self._target_temp = target
-            else:
-                self._target_temp = None
+            observed_target = target if target and target > 0 else None
+            # Keep a just-written target until the cloud echoes it back
+            self._target_temp = self._temp_hold.resolve(observed_target)
 
             # grillState: 0=off, 1=grillMode, 2=fanMode (cool-down), 3=smokeMode
-            grill_state = state.get("grillState", 0)
-            if grill_state in (1, 3):
+            grill_state = self._grill_operating_state()
+            if power_shows_on(grill_state, self._power_hold):
                 self._hvac_mode = HVACMode.HEAT
             else:
                 # Off and cool-down both report OFF (fan-only is not controllable)
                 self._hvac_mode = HVACMode.OFF
+            self._phase = grill_phase(
+                state,
+                powering_on=self._power_hold.value == "on",
+                powering_off=self._power_hold.value == "off",
+            )
         else:
             self._current_temp = None
             self._target_temp = None
             self._hvac_mode = HVACMode.OFF
+            self._phase = PHASE_OFF
 
         self.async_write_ha_state()
 
@@ -149,11 +180,21 @@ class GMGClimateEntity(GMGBaseEntity, ClimateEntity):
         return int(state.get("grillState", 0) or 0)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Set HVAC mode (power on/off) without fighting cool-down."""
+        """Set HVAC mode: Heat powers on, Off sends the grill's shutdown command.
+
+        Off is only sent while the grill is on (grillState 1 or 3). The grill
+        then runs its own cool-down; HA never cuts power.
+        """
         grill_state = self._grill_operating_state()
 
         if hvac_mode == HVACMode.OFF:
             if grill_state == 0:
+                if self._power_hold.value == "on":
+                    _LOGGER.warning(
+                        "Grill %s has not reported that it started yet; not sending "
+                        "shutdown (use the GMG app if it really is starting)",
+                        self._grill_id,
+                    )
                 return
             if grill_state == 2:
                 _LOGGER.info(
@@ -161,20 +202,34 @@ class GMGClimateEntity(GMGBaseEntity, ClimateEntity):
                     self._grill_id,
                 )
                 return
+            if self._power_hold.value == "off" and self._power_hold.active():
+                _LOGGER.debug("Shutdown already sent to grill %s", self._grill_id)
+                return
             try:
                 await self._api.async_power_off(self._grill)
             except GMGApiError as err:
                 _LOGGER.error("Failed to power off grill: %s", err)
                 return
+            # Show Off straight away, and keep showing it while the cloud lags
+            self._power_hold.set("off", POWER_OFF_HOLD_SECONDS)
             self._hvac_mode = HVACMode.OFF
+            self._phase = grill_phase(
+                self.grill_state, powering_off=True
+            )
             self.async_write_ha_state()
-            self.coordinator.trigger_burst()
+            self.coordinator.trigger_burst(POWER_OFF_HOLD_SECONDS)
             await self.coordinator.async_request_refresh()
             return
 
         if hvac_mode == HVACMode.HEAT:
-            if grill_state in (1, 3):
+            if grill_is_on(grill_state):
                 _LOGGER.debug("Grill %s already running; ignoring turn on", self._grill_id)
+                return
+            if self._power_hold.value == "on" and self._power_hold.active():
+                _LOGGER.debug(
+                    "Power on already sent to grill %s; waiting for it to report in",
+                    self._grill_id,
+                )
                 return
             if grill_state == 2:
                 _LOGGER.warning(
@@ -188,22 +243,26 @@ class GMGClimateEntity(GMGBaseEntity, ClimateEntity):
             except GMGApiError as err:
                 _LOGGER.error("Failed to power on grill: %s", err)
                 return
+            # The grill takes tens of seconds to report grillState 1; hold Heat
+            self._power_hold.set("on", POWER_ON_HOLD_SECONDS)
             self._hvac_mode = HVACMode.HEAT
+            self._phase = grill_phase(self.grill_state, powering_on=True)
             self.async_write_ha_state()
-            self.coordinator.trigger_burst()
+            self.coordinator.trigger_burst(POWER_ON_HOLD_SECONDS)
             await self.coordinator.async_request_refresh()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set grill target temperature (150-550°F)."""
         if ATTR_TEMPERATURE not in kwargs:
             return
-        temp = int(kwargs[ATTR_TEMPERATURE])
+        temp = max(MIN_TEMP_F, min(MAX_TEMP_F, int(kwargs[ATTR_TEMPERATURE])))
         try:
             await self._api.async_set_grill_temp(self._grill, temp)
         except GMGApiError as err:
             _LOGGER.error("Failed to set grill temperature: %s", err)
             return
         self._target_temp = temp
+        self._temp_hold.set(temp, TEMP_HOLD_SECONDS)
         self.async_write_ha_state()
         self.coordinator.trigger_burst()
         await self.coordinator.async_request_refresh()

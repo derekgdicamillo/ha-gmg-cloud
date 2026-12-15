@@ -141,7 +141,7 @@ async def test_commands_use_expected_payloads(api: GMGCloudApi, grill: dict) -> 
     assert sent[0] == f"UT{MAX_TEMP_F:03d}!".encode()
     assert sent[1] == b"UK002!"
     assert sent[2] == b"UK003!"
-    assert sent[3] == b"UN!"
+    assert sent[3] == b"UK004!"
 
 
 async def test_grill_path_encoding(grill: dict) -> None:

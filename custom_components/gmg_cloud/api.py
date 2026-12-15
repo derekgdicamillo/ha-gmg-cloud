@@ -13,6 +13,7 @@ from .const import (
     API_TIMEOUT,
     COGNITO_CLIENT_ID,
     COGNITO_USER_POOL_ID,
+    CMD_POWER_OFF,
 )
 from .util import decode_app_commands, dedupe_grills
 
@@ -479,8 +480,12 @@ class GMGCloudApi:
         return await self.async_power_on_grill(grill)
 
     async def async_power_off(self, grill: dict) -> bool:
-        """Power off the grill. Command: UN!"""
-        return await self.async_send_command(grill, b"UN!")
+        """Shut the grill down (the grill runs its own cool-down). Command: UK004!
+
+        This is GrillProtocol.powerOff in the GMG Prime app. "UN!" is NOT power
+        off: in the app it is getFirmware, which is why 2.3.0 Off did nothing.
+        """
+        return await self.async_send_command(grill, CMD_POWER_OFF)
 
     def get_cached_grills(self) -> list[dict]:
         """Get cached list of grills."""
