@@ -53,7 +53,9 @@ class GMGClimateEntity(GMGBaseEntity, ClimateEntity):
 
     # Primary entity: use the device name only (avoids doubled names).
     _attr_name = None
-    _attr_temperature_unit = UnitOfTemperature.FAHRENHEIT
+    # Native temperature API (HA 2026.x+): the old temperature_unit /
+    # current_temperature / target_temperature members stop working in 2027.11.
+    _attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
@@ -98,13 +100,13 @@ class GMGClimateEntity(GMGBaseEntity, ClimateEntity):
         return HVACAction.HEATING
 
     @property
-    def current_temperature(self) -> float | None:
-        """Return current temperature."""
+    def native_current_temperature(self) -> float | None:
+        """Return the current grill temperature in °F."""
         return self._current_temp
 
     @property
-    def target_temperature(self) -> float | None:
-        """Return target temperature."""
+    def native_target_temperature(self) -> float | None:
+        """Return the grill setpoint in °F."""
         return self._target_temp
 
     @property
