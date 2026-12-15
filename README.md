@@ -8,6 +8,10 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that monit
 
 This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.com/c0ryd/ha-gmg-cloud), focused on reliability for long cooks on Home Assistant Container (tested target: **2026.12.x**).
 
+## What’s new in 2.3.1
+
+- The grill climate entity now uses Home Assistant's native temperature API (`native_temperature_unit`, `native_current_temperature`, `native_target_temperature`). This removes the "provides the deprecated temperature_unit / current_temperature / target_temperature, this will stop working in Home Assistant 2027.11" log warnings. No entity IDs, states or behavior change.
+
 ## What’s new in 2.3.0
 
 - All fields a live Peak/Prime returns in Server Mode are now known (no more "Unknown GMG cloud field" Repairs); leftover unknown-field issues are cleared on setup.
