@@ -93,6 +93,10 @@ SECRET_CLOUD_KEYS = frozenset({"encKey", "pk", "sk"})
 # Status sensor value while the cloud says the grill has never connected
 STATUS_WAITING_FOR_GRILL = "waiting_for_grill"
 PENDING_STATUS = "pending"
+
+# Command gate: reasons a command is refused instead of being queued in the cloud
+BLOCK_REASON_PENDING = "pending"
+BLOCK_REASON_OFFLINE = "offline"
 KNOWN_ENUM_VALUES = {
     "grillState": frozenset({0, 1, 2, 3}),
     "fireState": frozenset({0, 1, 2, 3, 4, 5, 198, 255}),

@@ -5,6 +5,8 @@ from collections import deque
 from typing import Any
 
 from .const import (
+    BLOCK_REASON_OFFLINE,
+    BLOCK_REASON_PENDING,
     ETA_MIN_SAMPLES,
     ETA_SMOOTH_ALPHA,
     PENDING_STATUS,
@@ -62,6 +64,23 @@ def is_pending_state(state: dict[str, Any] | None) -> bool:
         and "grillState" not in state
         and "grillTemp" not in state
     )
+
+
+def command_block_reason(live: dict[str, Any] | None) -> str | None:
+    """Return why a command must not be sent now, or None when it is safe.
+
+    GMG queues every PUT /command in the cloud (appCommands) whether or not the
+    grill is listening, and a queued command can run whenever the grill next
+    checks in. A grill that is pending (has never reported) or offline (404)
+    must therefore not be sent commands, least of all power-on.
+    """
+    if not live:
+        return None  # nothing polled yet: do not guess
+    if live.get("pending"):
+        return BLOCK_REASON_PENDING
+    if live.get("state") is None:
+        return BLOCK_REASON_OFFLINE
+    return None
 
 
 def decode_app_commands(value: Any, *, limit: int = 20) -> list[str] | None:
