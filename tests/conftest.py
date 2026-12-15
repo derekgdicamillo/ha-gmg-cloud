@@ -99,6 +99,32 @@ _ce.ConfigEntry = _ConfigEntry
 _ce.SOURCE_IMPORT = "import"
 
 
+class _ClimateEntity:
+    """Plain stand-in for the HA ClimateEntity base."""
+
+    def async_write_ha_state(self) -> None:
+        pass
+
+
+class _HVACMode:
+    OFF = "off"
+    HEAT = "heat"
+
+
+class _HVACAction:
+    OFF = "off"
+    HEATING = "heating"
+    FAN = "fan"
+    IDLE = "idle"
+
+
+_climate = sys.modules["homeassistant.components.climate"]
+_climate.ClimateEntity = _ClimateEntity
+_climate.HVACMode = _HVACMode
+_climate.HVACAction = _HVACAction
+_climate.ClimateEntityFeature = MagicMock(TARGET_TEMPERATURE=1, TURN_ON=2, TURN_OFF=4)
+
+
 class FakeHass:
     """Minimal Home Assistant stand-in for API executor jobs."""
 

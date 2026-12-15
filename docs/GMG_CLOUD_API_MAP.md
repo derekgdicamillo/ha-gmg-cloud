@@ -80,7 +80,7 @@ Base URL: `https://prime-api.gmgserver.net/v1`
 
 ## 3. Command strings (cloud `/command`)
 
-Cloud path uses plaintext ASCII ending in `!`. Local UDP shares many strings but **`UN!` means something different locally** (firmware query); local power-off is often `UK004!`.
+Cloud path uses plaintext ASCII ending in `!`. The GMG Prime app builds every command in `GrillMessage._getMessageString` from the `GrillProtocol` enum (decompiled with Blutter): `getId`=`UL!`, `getFirmware`=`UN!`, `powerOnPizza`=`UK003!`, `powerOnGrill`=`UK001!`, `powerOnSmoke`=`UK002!`, `powerOff`=`UK004!`. **`UN!` is a firmware query, not power off** (2.3.0 and earlier wrongly used it for Off).
 
 | Command | Parameters | Effect (cloud clients) | Exposed in integration | Status | Source |
 |---------|------------|------------------------|------------------------|--------|--------|
@@ -90,8 +90,8 @@ Cloud path uses plaintext ASCII ending in `!`. Local UDP shares many strings but
 | `UK001!` | none | Power on **grill** mode | climate heat (preferred grill); service `set_power_mode` mode=grill; select preferred | implemented_unverified | `api.py` |
 | `UK002!` | none | Power on **smoke** mode | climate / service / preferred mode smoke | implemented_unverified | same |
 | `UK003!` | none | Power on **pizza** mode | climate / service / preferred mode pizza | implemented_unverified | same (cloud clients; uncommon in local libs) |
-| `UN!` | none | **Power off** (cloud) | climate off; service mode=off | implemented_unverified | `api.py` — **do not confuse with local `UN!`** |
-| `UK004!` | none | Power off (local UDP convention) | none | known_not_implemented | local projects (brandenco, y3klab, jwhitby) |
+| `UK004!` | none | **Power off** (grill runs its own cool-down) | climate off; service mode=off | implemented_unverified (2.3.1; confirmed in app code, not yet sent from HA) | `api.py`; app `GrillProtocol.powerOff` (index 6) → `UK004!`; the home-page "Power off" dialog confirm builds `GrillMessage(powerOff)` |
+| `UN!` | none | Firmware query (`getFirmware`), read-only. Not used | none | known_not_implemented | app `GrillProtocol.getFirmware` (index 1) |
 | `UR001!` | none | Local status poll | none | known_not_implemented | local UDP only |
 | `UL!` | none | Local grill ID | none | known_not_implemented | local UDP only |
 | `UH…!` | Wi‑Fi setup payload | Local Wi‑Fi client config | none | known_not_implemented | FeatherKing/grillsrv |
@@ -187,7 +187,7 @@ Upstream note: from GMG Prime app `warningItemBuilder`.
 | grill | `UK001!` | select, options, climate, service | implemented_unverified |
 | smoke | `UK002!` | same | implemented_unverified |
 | pizza | `UK003!` | same | implemented_unverified |
-| off | `UN!` | climate, service | implemented_unverified |
+| off | `UK004!` | climate, service | implemented_unverified |
 
 ---
 
@@ -307,7 +307,7 @@ Exact row counts overlap categories; use tables above as the source of truth.
 5. **Profile control commands** — with a test profile only, mitm or app debug logging of `PUT …/command` bodies when starting/pausing/stopping (never guess payloads on a live cook).
 6. **Timer API** — create/cancel a timer in the app; watch REST and/or TCP.
 7. **`remote.gmgserver.net:8061`** — optional: capture whether the app opens TCP/TLS after login; record handshake only first; do not send speculative frames to a cooking grill.
-8. **`UN!` vs local semantics** — confirm cloud power-off with grill offline from heat and in cool-down (integration already refuses fighting cool-down where possible).
+8. **`UK004!` cloud power-off** — confirmed as the app's `powerOff` string; still confirm in HA that the cloud relays it and the grill enters cool-down (integration refuses to send it unless the grill is on).
 9. **Probe connected heuristic** — unplug/plug probes; record reported temps for disconnected state.
 
 ### Safe capture guidance

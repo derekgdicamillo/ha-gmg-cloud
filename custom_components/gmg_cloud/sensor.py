@@ -20,6 +20,8 @@ from .const import (
     ETA_RATE_FLOOR,
     ETA_WINDOW,
     CALIBRATION_KEYS,
+    FIRE_STATES,
+    GRILL_STATES,
     KNOWN_STATE_KEYS,
     STATUS_WAITING_FOR_GRILL,
     WARNING_CODES,
@@ -34,24 +36,6 @@ from .util import (
     redact_secrets,
     smooth_value,
 )
-
-GRILL_STATES = {
-    0: "off",
-    1: "grilling",
-    2: "fan_mode",
-    3: "smoking",
-}
-
-FIRE_STATES = {
-    0: "default",
-    1: "off",
-    2: "startup",
-    3: "running",
-    4: "cool_down",
-    5: "fail",
-    198: "cold_smoke",
-    255: "cooldown",
-}
 
 
 async def async_setup_entry(

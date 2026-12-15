@@ -1,6 +1,7 @@
 """Pure helpers shared by the integration and unit tests."""
 from __future__ import annotations
 
+import time
 from collections import deque
 from typing import Any
 
@@ -10,6 +11,13 @@ from .const import (
     ETA_MIN_SAMPLES,
     ETA_SMOOTH_ALPHA,
     PENDING_STATUS,
+    PHASE_COOLING_DOWN,
+    PHASE_FAULT,
+    PHASE_HEATING,
+    PHASE_OFF,
+    PHASE_SHUTTING_DOWN,
+    PHASE_SMOKING,
+    PHASE_STARTING,
     PROBE_UNPLUGGED_MIN_F,
     PROFILE_REMAINING_NONE,
     SECRET_CLOUD_KEYS,
@@ -191,3 +199,110 @@ def normalize_profile_remaining(raw: int | float | None) -> int | None:
     if value <= 0 or value == PROFILE_REMAINING_NONE:
         return None
     return value
+
+
+class OptimisticHold:
+    """Keep showing a value HA just wrote until the cloud catches up.
+
+    The GMG cloud lags the grill by tens of seconds. After a command HA writes
+    the expected value, refreshes, and the cloud still reports the OLD value,
+    which used to flip the entity back (power-on showed Heat then Off while the
+    grill was really starting). A hold keeps the written value until the cloud
+    reports it (or the grace window runs out, after which the cloud wins).
+    """
+
+    def __init__(self) -> None:
+        """Start with no hold."""
+        self.value: Any = None
+        self._expires = 0.0
+
+    def set(self, value: Any, seconds: float, now: float | None = None) -> None:
+        """Hold `value` for `seconds`."""
+        self.value = value
+        self._expires = (time.monotonic() if now is None else now) + seconds
+
+    def clear(self) -> None:
+        """Drop the hold."""
+        self.value = None
+        self._expires = 0.0
+
+    def active(self, now: float | None = None) -> bool:
+        """Return True while a hold is set and its window has not ended."""
+        if self.value is None:
+            return False
+        return (time.monotonic() if now is None else now) < self._expires
+
+    def resolve(
+        self,
+        observed: Any,
+        *,
+        now: float | None = None,
+        done: bool | None = None,
+    ) -> Any:
+        """Return what to show given the value the cloud reports.
+
+        `done` overrides "the cloud now matches the held value" for cases where
+        another observed state also means the command took effect.
+        """
+        if self.value is None:
+            return observed
+        matched = (observed == self.value) if done is None else done
+        if matched or not self.active(now):
+            self.clear()
+            return observed
+        return self.value
+
+
+def grill_is_on(grill_state: int) -> bool:
+    """Return True when the cloud says the grill is actively heating/smoking."""
+    return grill_state in (1, 3)
+
+
+def power_shows_on(
+    grill_state: int,
+    hold: OptimisticHold,
+    *,
+    now: float | None = None,
+) -> bool:
+    """Return whether HA should show the grill as on (Heat), honouring the hold.
+
+    A "power on" hold keeps Heat while the cloud still says grillState 0 (the
+    grill is starting). It ends as soon as the cloud reports on, or reports
+    cool-down (grillState 2), which means the grill went the other way.
+    A "power off" hold keeps Off while the cloud still says on (shutdown sent
+    but not yet reflected); it ends when the cloud reports off or cool-down.
+    """
+    observed = "on" if grill_is_on(grill_state) else "off"
+    if hold.value == "on":
+        done = observed == "on" or grill_state == 2
+    elif hold.value == "off":
+        done = grill_state in (0, 2)
+    else:
+        done = None
+    return hold.resolve(observed, now=now, done=done) == "on"
+
+
+def grill_phase(
+    state: dict[str, Any] | None,
+    *,
+    powering_on: bool = False,
+    powering_off: bool = False,
+) -> str:
+    """Summarise the grill as off / starting / heating / smoking / shutting_down / cooling_down / fault."""
+    if not state:
+        return PHASE_OFF
+    grill_state = int(state.get("grillState", 0) or 0)
+    fire_state = state.get("fireState", 0)
+    if grill_state == 2 or (grill_state != 0 and fire_state in (4, 255)):
+        return PHASE_COOLING_DOWN
+    if grill_state == 0:
+        return PHASE_STARTING if powering_on else PHASE_OFF
+    if powering_off:
+        return PHASE_SHUTTING_DOWN
+    if fire_state == 5:
+        return PHASE_FAULT
+    if fire_state == 2:
+        return PHASE_STARTING
+    if grill_state == 3:
+        return PHASE_SMOKING
+    return PHASE_HEATING

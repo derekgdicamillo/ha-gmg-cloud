@@ -70,13 +70,14 @@ class GMGCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Return whether opt-in capture mode is enabled."""
         return bool(self.entry.options.get(CONF_CAPTURE_MODE, False))
 
-    def trigger_burst(self) -> None:
+    def trigger_burst(self, duration: float | None = None) -> None:
         """Briefly poll faster after a command so the UI catches up."""
-        self._burst_until = time.monotonic() + SCAN_BURST_DURATION
+        seconds = SCAN_BURST_DURATION if duration is None else max(duration, SCAN_BURST_DURATION)
+        self._burst_until = max(self._burst_until, time.monotonic() + seconds)
         self.update_interval = timedelta(seconds=SCAN_INTERVAL_BURST)
         _LOGGER.debug(
             "Burst polling activated for %ds at %ds interval",
-            SCAN_BURST_DURATION,
+            seconds,
             SCAN_INTERVAL_BURST,
         )
 
