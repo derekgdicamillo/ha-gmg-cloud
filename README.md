@@ -8,6 +8,10 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that monit
 
 This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.com/c0ryd/ha-gmg-cloud), focused on reliability for long cooks on Home Assistant Container (tested target: **2026.12.x**).
 
+## What’s new in 2.3.2
+
+- Climate uses Home Assistant's native temperature API (`native_current_temperature`, `native_target_temperature`, `native_temperature_unit`); the old members stop working in HA 2027.11. (This was hot-fixed in the live install as "2.3.1"; 2.3.2 is the released version with it plus everything in 2.3.1.)
+
 ## What’s new in 2.3.1
 
 - **Fixed the Off flicker after power-on.** The cloud takes tens of seconds to report `grillState 1` after `UK001!`; Heat is now held for up to 3 minutes (or until the cloud reports the grill on) instead of flipping back to Off. The same hold protects a just-set grill/probe target temperature from snapping back to the old value.

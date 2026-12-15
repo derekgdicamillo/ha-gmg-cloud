@@ -252,16 +252,16 @@ async def test_climate_failed_power_off_leaves_state_alone() -> None:
 async def test_climate_target_temp_not_reverted_by_stale_poll() -> None:
     ent, runtime, _ = _entity({"grillState": 1, "fireState": 3, "setGrillTemp": 225})
     ent._handle_coordinator_update()
-    assert ent.target_temperature == 225
+    assert ent.native_target_temperature == 225
     await ent.async_set_temperature(temperature=300)
     ent._handle_coordinator_update()  # cloud still 225
-    assert ent.target_temperature == 300
+    assert ent.native_target_temperature == 300
     ent.set_payload({"grillState": 1, "fireState": 3, "setGrillTemp": 300})
     ent._handle_coordinator_update()
-    assert ent.target_temperature == 300
+    assert ent.native_target_temperature == 300
     ent.set_payload({"grillState": 1, "fireState": 3, "setGrillTemp": 350})  # changed in the app
     ent._handle_coordinator_update()
-    assert ent.target_temperature == 350
+    assert ent.native_target_temperature == 350
 
 
 async def test_climate_hvac_action_during_cooldown_is_fan() -> None:
@@ -271,3 +271,19 @@ async def test_climate_hvac_action_during_cooldown_is_fan() -> None:
     ent._handle_coordinator_update()
     assert ent.hvac_mode == HVACMode.OFF
     assert ent.hvac_action == HVACAction.FAN
+
+
+def test_climate_uses_native_temperature_api() -> None:
+    from custom_components.gmg_cloud.climate import GMGClimateEntity
+
+    assert hasattr(GMGClimateEntity, "native_current_temperature")
+    assert hasattr(GMGClimateEntity, "native_target_temperature")
+    assert not hasattr(GMGClimateEntity, "current_temperature")
+    assert not hasattr(GMGClimateEntity, "target_temperature")
+    assert GMGClimateEntity._attr_native_temperature_unit is not None
+
+
+async def test_climate_native_current_temperature_follows_state() -> None:
+    ent, _, _ = _entity({"grillState": 1, "fireState": 3, "grillTemp": 231})
+    ent._handle_coordinator_update()
+    assert ent.native_current_temperature == 231
