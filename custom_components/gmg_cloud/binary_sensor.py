@@ -20,7 +20,7 @@ from .const import (
 )
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
-from .util import probe_target_reached
+from .util import probe_value, probe_target_reached
 
 
 async def async_setup_entry(
@@ -194,7 +194,7 @@ class GMGProbeConnectedSensor(GMGBaseEntity, BinarySensorEntity):
     """Binary sensor indicating whether a food probe appears connected.
 
     GMG reports unplugged/absent probes as a sentinel near absolute zero
-    (commonly <= 0). Values above that are treated as connected.
+    (<= 0) or a high sentinel (>= 600, e.g. 613). Anything else is connected.
     """
 
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
@@ -219,8 +219,7 @@ class GMGProbeConnectedSensor(GMGBaseEntity, BinarySensorEntity):
         """Handle updated data from the coordinator."""
         state = self.grill_state
         if state:
-            value = state.get(self._field)
-            self._attr_is_on = value is not None and value > 0
+            self._attr_is_on = probe_value(state.get(self._field)) is not None
         else:
             self._attr_is_on = False
         self.async_write_ha_state()

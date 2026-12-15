@@ -99,7 +99,7 @@ def test_new_keys_are_known() -> None:
         assert key in KNOWN_STATE_KEYS
     for key in ("pk", "sk", "objectId", "localId", "lastUpdated", "encKey"):
         assert key in KNOWN_GRILL_INFO_KEYS
-    assert SECRET_CLOUD_KEYS == {"encKey", "pk", "sk"}
+    assert {"encKey", "pk", "sk"} <= SECRET_CLOUD_KEYS
 
 
 def test_known_keys_raise_no_repair_issues() -> None:

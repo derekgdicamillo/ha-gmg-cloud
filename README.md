@@ -10,7 +10,11 @@ This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.co
 
 ## What’s new in 2.3.0
 
-- Sends `x-auth-type: cognito` like the Prime app, reads `GET /account` once, and shows the account's sign-in type on the status sensor and in diagnostics, with a hint when the grill is pending (Server Mode grills report only to the account that last provisioned them).
+- All fields a live Peak/Prime returns in Server Mode are now known (no more "Unknown GMG cloud field" Repairs); leftover unknown-field issues are cleared on setup.
+- `encKey`, `encPayload`, `pk`, `sk`, `objectId` and `grillIp` are redacted everywhere (attributes, diagnostics, captures).
+- Unplugged food probes (GMG sends 613, ~601 or 0) now show as unavailable instead of a fake temperature; probe ETA, "connected" and "target reached" follow the same rule.
+- Firmware sensor attributes add grill type, API version and the grill/probe calibration offsets.
+- Sends `x-auth-type: cognito` like the Prime app and shows the account sign-in type (status sensor while waiting for the grill, and diagnostics).
 
 ## What’s new in 2.2.3
 

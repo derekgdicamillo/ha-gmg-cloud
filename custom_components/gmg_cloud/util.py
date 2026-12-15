@@ -10,6 +10,7 @@ from .const import (
     ETA_MIN_SAMPLES,
     ETA_SMOOTH_ALPHA,
     PENDING_STATUS,
+    PROBE_UNPLUGGED_MIN_F,
     PROFILE_REMAINING_NONE,
     SECRET_CLOUD_KEYS,
 )
@@ -149,11 +150,26 @@ def smooth_value(
     return previous * (1.0 - alpha) + new * alpha
 
 
+def probe_value(raw: Any) -> float | int | None:
+    """Return a food probe reading, or None when the probe is unplugged.
+
+    GMG reports an absent probe as 0/negative or as a high sentinel (613 seen
+    on a Peak/Prime; older firmware uses ~601). Anything >= 600 is not a real
+    food temperature for these probes.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if raw <= 0 or raw >= PROBE_UNPLUGGED_MIN_F:
+        return None
+    return raw
+
+
 def probe_target_reached(
     current: float | int | None,
     target: float | int | None,
 ) -> bool:
     """Return True when a probe has a target and has reached/exceeded it."""
+    current = probe_value(current)
     if current is None or target is None:
         return False
     try:
