@@ -32,6 +32,17 @@ class FieldDiscovery:
         self.unknown_enums: dict[str, set[Any]] = {}
 
     @callback
+    def async_cleanup_resolved_issues(self) -> None:
+        """Delete repair issues for keys that are now known (from older versions)."""
+        for scope, keys in (
+            ("state", KNOWN_STATE_KEYS),
+            ("grill", KNOWN_GRILL_INFO_KEYS),
+        ):
+            for key in keys:
+                # No-op when the issue does not exist
+                ir.async_delete_issue(self.hass, DOMAIN, f"unknown_field_{scope}_{key}")
+
+    @callback
     def observe_state(self, state: dict[str, Any] | None) -> None:
         """Inspect a grill state payload for unknown keys/values."""
         if not state:

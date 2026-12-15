@@ -20,13 +20,16 @@ from .const import (
     ETA_RATE_FLOOR,
     ETA_WINDOW,
     KNOWN_STATE_KEYS,
+    STATUS_WAITING_FOR_GRILL,
     WARNING_CODES,
 )
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
 from .util import (
+    decode_app_commands,
     linear_regression_rate,
     normalize_profile_remaining,
+    redact_secrets,
     smooth_value,
 )
 
@@ -184,6 +187,7 @@ class GMGStatusSensor(GMGBaseEntity, SensorEntity):
         super().__init__(coordinator, grill)
         self._attr_unique_id = f"gmg_cloud_{self._grill_id}_status"
         self._attr_native_value = "offline"
+        self._pending_message: str | None = None
 
     @property
     def available(self) -> bool:
@@ -198,6 +202,8 @@ class GMGStatusSensor(GMGBaseEntity, SensorEntity):
             return "mdi:fire"
         if val == "fan_mode":
             return "mdi:fan"
+        if val == STATUS_WAITING_FOR_GRILL:
+            return "mdi:timer-sand"
         if val == "online":
             return "mdi:grill"
         return "mdi:grill-outline"
@@ -206,13 +212,25 @@ class GMGStatusSensor(GMGBaseEntity, SensorEntity):
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         data = self._grill_data
-        if data and data.get("online"):
+        self._pending_message = None
+        if data and data.get("pending"):
+            # Cloud knows the grill but it has not reported in yet
+            self._attr_native_value = STATUS_WAITING_FOR_GRILL
+            self._pending_message = data.get("pending_message")
+        elif data and data.get("online"):
             state = data.get("state") or {}
             grill_state = state.get("grillState", 0)
             self._attr_native_value = GRILL_STATES.get(grill_state, "active")
         else:
             self._attr_native_value = "offline"
         self.async_write_ha_state()
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Show the cloud's own message while waiting for the grill."""
+        if self._pending_message:
+            return {"cloud_message": self._pending_message}
+        return None
 
 
 class GMGWarningSensor(GMGBaseEntity, SensorEntity):
@@ -660,6 +678,7 @@ class GMGRawStateSensor(GMGBaseEntity, SensorEntity):
         self._attr_native_value = "offline"
         self._payload: dict[str, Any] = {}
         self._unmapped_keys: list[str] = []
+        self._app_commands: list[str] | None = None
 
     @property
     def available(self) -> bool:
@@ -677,6 +696,8 @@ class GMGRawStateSensor(GMGBaseEntity, SensorEntity):
         info = (self._grill_data or {}).get("info") or {}
         if info:
             attrs["grill_info_keys"] = sorted(info.keys())
+        if self._app_commands is not None:
+            attrs["app_commands"] = self._app_commands
         tcp = None
         if self.coordinator.data:
             tcp = self.coordinator.data.get("tcp_probe")
@@ -688,16 +709,23 @@ class GMGRawStateSensor(GMGBaseEntity, SensorEntity):
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         data = self._grill_data
-        if data and data.get("online") and data.get("state"):
-            state = dict(data["state"])
+        if data and data.get("state"):
+            raw = dict(data["state"])
+            # appCommands only as a decoded, short, printable list (else dropped)
+            self._app_commands = decode_app_commands(raw.pop("appCommands", None))
+            state = redact_secrets(raw)
             self._payload = state
             self._unmapped_keys = sorted(
                 key for key in state if key not in KNOWN_STATE_KEYS
             )
-            self._attr_native_value = f"{len(state)}_keys"
+            if data.get("pending"):
+                self._attr_native_value = STATUS_WAITING_FOR_GRILL
+            else:
+                self._attr_native_value = f"{len(state)}_keys"
         else:
             self._payload = {}
             self._unmapped_keys = []
+            self._app_commands = None
             self._attr_native_value = "offline"
         self.async_write_ha_state()
 

@@ -185,6 +185,7 @@ class GMGConnectivitySensor(GMGBaseEntity, BinarySensorEntity):
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
         data = self._grill_data
+        # "online" is already False while the grill is still pending
         self._attr_is_on = bool(data and data.get("online"))
         self.async_write_ha_state()
 

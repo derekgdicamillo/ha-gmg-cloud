@@ -8,9 +8,20 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 
 from . import GMGConfigEntry
-from .const import CAPTURE_DIAG_TAIL_LINES, CONF_CAPTURE_MODE, CONF_REFRESH_TOKEN
+from .const import (
+    CAPTURE_DIAG_TAIL_LINES,
+    CONF_CAPTURE_MODE,
+    CONF_REFRESH_TOKEN,
+    SECRET_CLOUD_KEYS,
+)
 
-TO_REDACT = {CONF_EMAIL, CONF_PASSWORD, CONF_REFRESH_TOKEN, "Authorization"}
+TO_REDACT = {
+    CONF_EMAIL,
+    CONF_PASSWORD,
+    CONF_REFRESH_TOKEN,
+    "Authorization",
+    *SECRET_CLOUD_KEYS,
+}
 
 
 async def async_get_config_entry_diagnostics(
@@ -37,7 +48,10 @@ async def async_get_config_entry_diagnostics(
                 },
                 "preferred_mode": data.preferred_modes.get(grill_id),
                 "online": bool(live and live.get("online")),
-                "state": live.get("state") if live else None,
+                "pending": bool(live and live.get("pending")),
+                "state": async_redact_data(live.get("state"), TO_REDACT)
+                if live and live.get("state")
+                else None,
                 "state_keys": sorted((live.get("state") or {}).keys())
                 if live and live.get("state")
                 else [],
@@ -74,7 +88,7 @@ async def async_get_config_entry_diagnostics(
         "capture": {
             "enabled": bool(entry.options.get(CONF_CAPTURE_MODE, False)),
             "path": capture_path,
-            "recent": capture_tail,
+            "recent": async_redact_data(capture_tail, TO_REDACT),
         },
         "grills": grill_summaries,
     }

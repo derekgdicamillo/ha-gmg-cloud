@@ -22,6 +22,7 @@ from .const import (
     SCAN_INTERVAL_BURST,
     SCAN_INTERVAL_IDLE,
 )
+from .util import is_pending_state
 
 if TYPE_CHECKING:
     from .capture import CaptureRecorder
@@ -133,10 +134,14 @@ class GMGCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 elif self.capture and self.capture.enabled:
                     self.capture.observe_state(grill_id, None)
 
+                pending = is_pending_state(state)
                 data["grills"][grill_id] = {
                     "info": grill,
                     "state": state,
-                    "online": state is not None,
+                    # Not "online" until the grill has actually reported to GMG
+                    "online": state is not None and not pending,
+                    "pending": pending,
+                    "pending_message": (state or {}).get("message") if pending else None,
                 }
                 if state and state.get("grillState", 0) > 0:
                     any_active = True

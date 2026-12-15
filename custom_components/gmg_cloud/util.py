@@ -2,8 +2,91 @@
 from __future__ import annotations
 
 from collections import deque
+from typing import Any
 
-from .const import ETA_MIN_SAMPLES, ETA_SMOOTH_ALPHA, PROFILE_REMAINING_NONE
+from .const import (
+    ETA_MIN_SAMPLES,
+    ETA_SMOOTH_ALPHA,
+    PENDING_STATUS,
+    PROFILE_REMAINING_NONE,
+    SECRET_CLOUD_KEYS,
+)
+
+
+def dedupe_grills(grills: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse the grill list to one entry per grillId.
+
+    GMG returns the same grill once as "local" and once as "remote". The
+    "remote" entry is the one usable for cloud polling, so it wins; keys it
+    lacks are filled in from the other entries. First-seen order is kept.
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for grill in grills or []:
+        if not isinstance(grill, dict):
+            continue
+        grill_id = grill.get("grillId")
+        if not grill_id:
+            order.append(f"__nokey{len(order)}")
+            merged[order[-1]] = dict(grill)
+            continue
+        if grill_id not in merged:
+            order.append(grill_id)
+            merged[grill_id] = dict(grill)
+            continue
+        current = merged[grill_id]
+        if grill.get("connectionType") == "remote" and current.get("connectionType") != "remote":
+            new = dict(grill)
+            for key, value in current.items():
+                new.setdefault(key, value)
+            merged[grill_id] = new
+        else:
+            for key, value in grill.items():
+                current.setdefault(key, value)
+    return [merged[key] for key in order]
+
+
+def redact_secrets(data: dict[str, Any] | None) -> dict[str, Any]:
+    """Return a shallow copy with grill secrets (encKey, pk, sk) masked."""
+    return {
+        key: ("**REDACTED**" if key in SECRET_CLOUD_KEYS else value)
+        for key, value in (data or {}).items()
+    }
+
+
+def is_pending_state(state: dict[str, Any] | None) -> bool:
+    """Return True when the cloud says the grill has not connected yet."""
+    return bool(
+        state
+        and state.get("status") == PENDING_STATUS
+        and "grillState" not in state
+        and "grillTemp" not in state
+    )
+
+
+def decode_app_commands(value: Any, *, limit: int = 20) -> list[str] | None:
+    """Decode appCommands (list of Node Buffer dicts or strings) to short text.
+
+    Returns None unless every entry is short printable ASCII, so nothing
+    unexpected is ever surfaced.
+    """
+    if not isinstance(value, list) or len(value) > limit:
+        return None
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, dict) and item.get("type") == "Buffer":
+            raw = item.get("data")
+            if not isinstance(raw, list) or not all(isinstance(b, int) and 0 <= b < 256 for b in raw):
+                return None
+            text = bytes(raw).decode("latin-1")
+        elif isinstance(item, str):
+            text = item
+        else:
+            return None
+        if len(text) > 32 or not all(32 <= ord(ch) < 127 for ch in text):
+            return None
+        out.append(text)
+    return out
 
 
 def linear_regression_rate(samples: deque[tuple[float, float]]) -> float | None:
