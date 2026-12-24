@@ -8,6 +8,8 @@ from custom_components.gmg_cloud.const import (
     EVENT_PROBE_TARGET_REACHED,
     MAX_TEMP_F,
     WARNING_LOW_PELLETS,
+    WARNING_LOW_PELLETS_BIT,
+    WARNING_LOW_PELLETS_CODES,
 )
 from custom_components.gmg_cloud.util import (
     normalize_profile_remaining,
@@ -43,6 +45,9 @@ def test_normalize_profile_remaining() -> None:
 def test_warning_and_event_constants() -> None:
     """Low-pellets warning code and event names stay stable for automations."""
     assert WARNING_LOW_PELLETS == 2
+    assert WARNING_LOW_PELLETS_BIT == 128
+    assert WARNING_LOW_PELLETS in WARNING_LOW_PELLETS_CODES
+    assert WARNING_LOW_PELLETS_BIT in WARNING_LOW_PELLETS_CODES
     assert EVENT_LOW_PELLETS == "gmg_cloud_low_pellets"
     assert EVENT_PROBE_TARGET_REACHED == "gmg_cloud_probe_target_reached"
 

@@ -17,6 +17,7 @@ from .const import (
     WARNING_FAN_DISCONNECT,
     WARNING_IGNITOR_DISCONNECT,
     WARNING_LOW_PELLETS,
+    WARNING_LOW_PELLETS_CODES,
 )
 from .coordinator import GMGCloudCoordinator
 from .entity import GMGBaseEntity
@@ -38,7 +39,8 @@ async def async_setup_entry(
                 grill,
                 key="low_pellets",
                 translation_key="low_pellets",
-                warning_code=WARNING_LOW_PELLETS,
+                warning_codes=WARNING_LOW_PELLETS_CODES,
+                event_warning_code=WARNING_LOW_PELLETS,
                 device_class=BinarySensorDeviceClass.PROBLEM,
                 icon_on="mdi:fire-alert",
                 icon_off="mdi:fire",
@@ -51,7 +53,7 @@ async def async_setup_entry(
                 grill,
                 key="fan_problem",
                 translation_key="fan_problem",
-                warning_code=WARNING_FAN_DISCONNECT,
+                warning_codes=frozenset({WARNING_FAN_DISCONNECT}),
                 device_class=BinarySensorDeviceClass.PROBLEM,
                 icon_on="mdi:fan-alert",
                 icon_off="mdi:fan",
@@ -63,7 +65,7 @@ async def async_setup_entry(
                 grill,
                 key="auger_problem",
                 translation_key="auger_problem",
-                warning_code=WARNING_AUGER_DISCONNECT,
+                warning_codes=frozenset({WARNING_AUGER_DISCONNECT}),
                 device_class=BinarySensorDeviceClass.PROBLEM,
                 icon_on="mdi:cog-off",
                 icon_off="mdi:cog",
@@ -75,7 +77,7 @@ async def async_setup_entry(
                 grill,
                 key="ignitor_problem",
                 translation_key="ignitor_problem",
-                warning_code=WARNING_IGNITOR_DISCONNECT,
+                warning_codes=frozenset({WARNING_IGNITOR_DISCONNECT}),
                 device_class=BinarySensorDeviceClass.PROBLEM,
                 icon_on="mdi:fire-off",
                 icon_off="mdi:fire",
@@ -111,7 +113,7 @@ async def async_setup_entry(
 
 
 class GMGWarningBinarySensor(GMGBaseEntity, BinarySensorEntity):
-    """Binary sensor for a specific warning code."""
+    """Binary sensor for one or more warning-code values (canonical + aliases)."""
 
     def __init__(
         self,
@@ -120,15 +122,20 @@ class GMGWarningBinarySensor(GMGBaseEntity, BinarySensorEntity):
         *,
         key: str,
         translation_key: str,
-        warning_code: int,
+        warning_codes: frozenset[int],
         device_class: BinarySensorDeviceClass,
         icon_on: str,
         icon_off: str,
         event_type: str | None = None,
+        event_warning_code: int | None = None,
     ) -> None:
         """Initialize the binary sensor."""
         super().__init__(coordinator, grill)
-        self._warning_code = warning_code
+        self._warning_codes = warning_codes
+        # Automations expect the Prime enum (e.g. 2), not firmware aliases.
+        self._event_warning_code = (
+            event_warning_code if event_warning_code is not None else min(warning_codes)
+        )
         self._icon_on = icon_on
         self._icon_off = icon_off
         self._event_type = event_type
@@ -147,8 +154,13 @@ class GMGWarningBinarySensor(GMGBaseEntity, BinarySensorEntity):
         """Handle updated data from the coordinator."""
         state = self.grill_state
         previous = bool(self._attr_is_on)
+        raw_code = 0
         if state:
-            self._attr_is_on = state.get("warningCode", 0) == self._warning_code
+            try:
+                raw_code = int(state.get("warningCode", 0) or 0)
+            except (TypeError, ValueError):
+                raw_code = 0
+            self._attr_is_on = raw_code in self._warning_codes
         else:
             self._attr_is_on = False
 
@@ -158,7 +170,8 @@ class GMGWarningBinarySensor(GMGBaseEntity, BinarySensorEntity):
                 {
                     "grill_id": self._grill_id,
                     "grill_name": self._grill.get("grillName"),
-                    "warning_code": self._warning_code,
+                    "warning_code": self._event_warning_code,
+                    "raw_warning_code": raw_code,
                 },
             )
         self.async_write_ha_state()

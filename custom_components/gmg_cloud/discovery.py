@@ -33,7 +33,7 @@ class FieldDiscovery:
 
     @callback
     def async_cleanup_resolved_issues(self) -> None:
-        """Delete repair issues for keys that are now known (from older versions)."""
+        """Delete repair issues for keys/enums that are now known (from older versions)."""
         for scope, keys in (
             ("state", KNOWN_STATE_KEYS),
             ("grill", KNOWN_GRILL_INFO_KEYS),
@@ -41,6 +41,11 @@ class FieldDiscovery:
             for key in keys:
                 # No-op when the issue does not exist
                 ir.async_delete_issue(self.hass, DOMAIN, f"unknown_field_{scope}_{key}")
+        for field, known in KNOWN_ENUM_VALUES.items():
+            for value in known:
+                ir.async_delete_issue(
+                    self.hass, DOMAIN, f"unknown_enum_{field}_{value}"
+                )
         # Clear every leftover unknown-field issue; fields that are still
         # unknown are re-raised by observe_state/observe_grill_info on first poll.
         try:

@@ -170,10 +170,14 @@ PENDING_STATUS = "pending"
 # Command gate: reasons a command is refused instead of being queued in the cloud
 BLOCK_REASON_PENDING = "pending"
 BLOCK_REASON_OFFLINE = "offline"
+# Warning codes are cloud enum values (0–5 from Prime warningItemBuilder).
+# Some JB cloud firmwares also emit the local UDP low-pellets bit (0x80 / 128)
+# instead of enum 2 — treat that as an alias, not a bitmask (no combined flags
+# have been observed on cloud).
 KNOWN_ENUM_VALUES = {
     "grillState": frozenset({0, 1, 2, 3}),
     "fireState": frozenset({0, 1, 2, 3, 4, 5, 198, 255}),
-    "warningCode": frozenset({0, 1, 2, 3, 4, 5}),
+    "warningCode": frozenset({0, 1, 2, 3, 4, 5, 128}),
     # grillMode full table unknown; 3 is used for pizza heuristic
     "grillMode": frozenset({0, 1, 2, 3}),
 }
@@ -207,6 +211,9 @@ WARNING_LOW_PELLETS = 2
 WARNING_IGNITOR_DISCONNECT = 3
 WARNING_AUGER_DISCONNECT = 4
 WARNING_FAN_DISCONNECT = 5
+# Local UDP low-pellets bit (0x80). Observed on cloud for JB (apiVersion 5 /
+# firmware 1.2) with alertFlags "Low on pellets…"; same meaning as enum 2.
+WARNING_LOW_PELLETS_BIT = 128
 
 WARNING_CODES = {
     WARNING_NONE: "none",
@@ -215,7 +222,13 @@ WARNING_CODES = {
     WARNING_IGNITOR_DISCONNECT: "ignitor_disconnect",
     WARNING_AUGER_DISCONNECT: "auger_disconnect",
     WARNING_FAN_DISCONNECT: "fan_disconnect",
+    WARNING_LOW_PELLETS_BIT: "low_pellets",
 }
+
+# Codes that assert each warning binary sensor (canonical + firmware aliases)
+WARNING_LOW_PELLETS_CODES = frozenset(
+    {WARNING_LOW_PELLETS, WARNING_LOW_PELLETS_BIT}
+)
 
 # Home Assistant bus events
 EVENT_PROBE_TARGET_REACHED = f"{DOMAIN}_probe_target_reached"
