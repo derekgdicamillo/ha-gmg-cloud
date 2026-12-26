@@ -8,6 +8,10 @@ A custom [Home Assistant](https://www.home-assistant.io/) integration that monit
 
 This repository is a maintained fork of [`c0ryd/ha-gmg-cloud`](https://github.com/c0ryd/ha-gmg-cloud), focused on reliability for long cooks on Home Assistant Container (tested target: **2026.12.x**).
 
+## What’s new in 2.4.1
+
+- **Recognize `warningCode=128` as low pellets.** Some JB cloud firmwares emit the local UDP low-pellets bit (`0x80` / 128) instead of Prime enum `2`. The warning sensor, `low_pellets` binary sensor, and repair/discovery tables now treat 128 as the same warning (no more "Unknown GMG warningCode value: 128").
+
 ## What’s new in 2.4.0
 
 - **Fire progress** sensor (%): the grill's `fireStateProgress` for startup and cool-down, 0–100. Unknown while the grill is off.
@@ -158,7 +162,7 @@ Captures redact Authorization tokens, passwords, emails, and mask serials. Auth 
 
 | Entity | Description |
 |--------|-------------|
-| Low pellets | `warningCode == 2` |
+| Low pellets | `warningCode` is `2` or `128` (JB cloud alias) |
 | Fan / Auger / Ignitor problem | Component disconnect warnings (`5` / `4` / `3`) |
 | Connectivity | Grill reachable via cloud state endpoint |
 | Probe 1/2 connected | Heuristic from reported probe temp (`> 0`) |
@@ -197,6 +201,9 @@ From GMG Prime app decompilation. Continuous hopper percentage is **not** expose
 | 3 | ignitor_disconnect |
 | 4 | auger_disconnect |
 | 5 | fan_disconnect |
+| 128 | low_pellets (JB / local-bit alias `0x80`; same alert as `2`) |
+
+Cloud `warningCode` is treated as an enum (including the 128 alias), not a bitmask — combined flag values have not been observed.
 
 ## Sample dashboard card
 

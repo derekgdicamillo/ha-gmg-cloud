@@ -107,5 +107,8 @@ def test_new_entity_names_translated(fname) -> None:
     assert data["entity"]["binary_sensor"]["cook_profile_paused"]["name"] == "Cook profile paused"
 
 
-def test_manifest_version() -> None:
-    assert json.loads((COMP / "manifest.json").read_text())["version"] == "2.4.0"
+def test_manifest_version_at_least_2_4_0() -> None:
+    # Current cut version is asserted in test_2_4_1; keep a floor check here.
+    version = json.loads((COMP / "manifest.json").read_text())["version"]
+    major, minor, *_ = (int(p) for p in version.split("."))
+    assert (major, minor) >= (2, 4)

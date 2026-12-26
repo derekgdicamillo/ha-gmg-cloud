@@ -2,7 +2,7 @@
 
 Inventory of the Green Mountain Grills **Server Mode / GMG Prime cloud** surface as known from this fork (`derekgdicamillo/ha-gmg-cloud`), upstream `c0ryd/ha-gmg-cloud`, and public reverse-engineering / local-protocol projects. Local UDP (`:8080`) is cited only where it shares command strings or clarifies cloud field names.
 
-**Last updated:** 2026-12-14 (integration version 2.2.3)
+**Last updated:** 2026-12-24 (integration version 2.4.1)
 
 ### Status legend
 
@@ -167,7 +167,7 @@ Local↔cloud naming bridge (y3klab/gmg-local): e.g. `mWarnCode`→`warningCode`
 
 ### `warningCode` (cloud)
 
-Upstream note: from GMG Prime app `warningItemBuilder`.
+Upstream note: from GMG Prime app `warningItemBuilder`. Treated as an **enum** (one active code), not a bitmask — no combined cloud values have been observed.
 
 | Code | Label | Exposed | Status | Source |
 |------|-------|---------|--------|--------|
@@ -177,8 +177,9 @@ Upstream note: from GMG Prime app `warningItemBuilder`.
 | 3 | ignitor_disconnect | warning; `binary_sensor.*_ignitor_problem` | implemented_unverified | upstream |
 | 4 | auger_disconnect | warning; `binary_sensor.*_auger_problem` | implemented_unverified | upstream |
 | 5 | fan_disconnect | warning; `binary_sensor.*_fan_problem` | implemented_unverified | upstream |
+| 128 (`0x80`) | low_pellets (alias) | same as code `2` | implemented_tested | live JB cloud (`softwarePath` JB020002, `apiVersion` 5, firmware 1.2); coincided with `alertFlags.warning` "Low on pellets…" |
 
-**Caveat:** Local UDP uses different encodings for warnings (e.g. low pellet bit `0x80`). Do not mix local and cloud code tables. Public repos disagree on non–low-pellet mappings in places.
+**Caveat:** Local UDP historically used bit encodings (low pellets `0x80`). Most cloud firmwares use the Prime enum (`2` for low pellets), but some JB builds emit `128` over cloud for the same alert. Map both to low pellets; do not assume other local bits appear on cloud without evidence.
 
 ### Power-on modes (commands)
 
